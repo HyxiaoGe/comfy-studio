@@ -9,6 +9,7 @@ ComfyUI 批量生图流水线 —— SDXL
 import argparse
 import copy
 import os
+import re
 import sys
 import uuid
 
@@ -109,7 +110,7 @@ def build_kontext_workflow(
     clip_l_name=None,
     t5_name=None,
     vae_name=None,
-    guidance=3.0,
+    guidance=2.5,
     steps=20,
 ):
     """基于 FLUX.1 Kontext API 模板构造角色参考跨场景工作流（支持 1~3 张参考图自动拼接）。"""
@@ -120,11 +121,20 @@ def build_kontext_workflow(
     wf = copy.deepcopy(template)
     clean_prompt = (prompt or "").strip().rstrip(" ,.")
     if clean_prompt and "reference image" not in clean_prompt.lower():
+        # 去掉文生图阶段自动猜测的通用卫衣描述，避免覆盖参考图角色的发型与服饰
+        clean_prompt = re.sub(
+            r"\b(?:wearing|in)\s+(?:an?\s+)?(?:oversized\s+)?hoodie\b",
+            "",
+            clean_prompt,
+            flags=re.I,
+        )
+        clean_prompt = re.sub(r"\s+,", ",", clean_prompt)
+        clean_prompt = re.sub(r"\s{2,}", " ", clean_prompt).strip(" ,.")
         kontext_prompt = (
-            "Using the exact same person or people shown in the reference image, "
-            "keep their exact faces, facial features, hairstyles, facial hair, glasses, "
-            "and outfits unchanged. "
-            f"{clean_prompt}, natural realistic lighting on faces, 35mm movie still, high facial likeness"
+            "Edit the reference image to place the exact same subject or people into a new scene while keeping "
+            "their exact faces, ethnicities, facial features, expressions, hairstyles, accessories, "
+            "and exact outfits from the reference image completely unchanged: "
+            f"{clean_prompt}. Maintain sharp facial likeness and clear natural daylight on faces."
         )
     else:
         kontext_prompt = clean_prompt or (
