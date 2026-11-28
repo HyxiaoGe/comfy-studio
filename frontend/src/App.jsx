@@ -172,6 +172,7 @@ export default function App() {
     (prompt = '', idx = 0, narration = '') => ({
       uid: nextUid(),
       prompt,
+      videoPrompt: '',
       narration,
       ttsFilename: '',
       ttsDuration: 0,
@@ -213,6 +214,7 @@ export default function App() {
       shots: (cur.shots || []).map((s) => ({
         uid: s.uid,
         prompt: s.prompt,
+        videoPrompt: s.videoPrompt || '',
         narration: s.narration || '',
         ttsFilename: s.ttsFilename || '',
         ttsDuration: s.ttsDuration || 0,
@@ -323,6 +325,7 @@ export default function App() {
       return {
         uid: s.uid || `shot_${uidRef.current++}`,
         prompt: s.prompt || '',
+        videoPrompt: s.videoPrompt || '',
         narration: s.narration || '',
         ttsFilename: s.ttsFilename || '',
         ttsDuration: Number(s.ttsDuration) || 0,
@@ -1048,6 +1051,8 @@ export default function App() {
           shots: activeShots.map((s) => ({
             uid: s.uid,
             prompt: s.prompt.trim(),
+            video_prompt: (s.videoPrompt || '').trim(),
+            motion: s.motion || '',
             duration: Math.max(3, Math.min(10, Number(s.duration) || 5)),
             first_frame_filename: s.filename || '',
           })),
@@ -1207,8 +1212,9 @@ export default function App() {
     const target = (stateRef.current.shots || []).find((s) => s.uid === uid);
     if (!target) return;
     const prompt = (target.prompt || '').trim();
+    const videoPrompt = (target.videoPrompt || '').trim();
     const ff = useFirstFrame && target.filename ? target.filename : '';
-    if (!prompt && !ff) {
+    if (!prompt && !videoPrompt && !ff) {
       setShots((prev) =>
         prev.map((s) =>
           s.uid === uid ? { ...s, videoStatus: 'error', videoError: '请先填写这一镜的场景或动作描述' } : s
@@ -1253,6 +1259,8 @@ export default function App() {
             {
               uid,
               prompt,
+              video_prompt: videoPrompt,
+              motion: target.motion || '',
               duration: Math.max(3, Math.min(10, Number(target.duration) || 5)),
               first_frame_filename: ff,
             },
@@ -1574,6 +1582,11 @@ export default function App() {
     scheduleSave();
   };
 
+  const updateShotVideoPrompt = (uid, val) => {
+    setShots((prev) => prev.map((s) => (s.uid === uid ? { ...s, videoPrompt: val } : s)));
+    scheduleSave();
+  };
+
   const updateShotNarration = (uid, val) => {
     setShots((prev) =>
       prev.map((s) =>
@@ -1876,6 +1889,7 @@ export default function App() {
               ttsCount={ttsCount}
               onAddShot={addShot}
               onChangePrompt={updateShotPrompt}
+              onChangeVideoPrompt={updateShotVideoPrompt}
               onChangeNarration={updateShotNarration}
               onChangeMotion={updateShotMotion}
               onChangeDuration={updateShotDuration}

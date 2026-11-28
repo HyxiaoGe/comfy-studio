@@ -10,6 +10,7 @@ import argparse
 import copy
 import os
 import random
+import re
 import subprocess
 import sys
 import uuid
@@ -28,6 +29,62 @@ from core.comfy_client import (
 
 DEFAULT_TIMEOUT = 1800
 POLL_INTERVAL = 10
+
+VIDEO_CAMERA_CUES = {
+    "zoom_in": "smooth slow camera push-in",
+    "zoom_out": "smooth slow camera pull-out",
+    "pan_left": "smooth gentle camera pan left",
+    "pan_right": "smooth gentle camera pan right",
+    "static": "steady tripod camera shot",
+}
+
+
+def build_video_prompt(
+    base_prompt,
+    video_prompt="",
+    motion="",
+    prefix="",
+    has_first_frame=False,
+):
+    """构造兼顾角色微动作与运镜指令的视频生成提示词（I2V 时不混入静态人设 prefix）。"""
+    clean_action = (video_prompt or "").strip().rstrip(" ,.")
+    clean_base = (base_prompt or "").strip().rstrip(" ,.")
+    clean_prefix = (prefix or "").strip().strip(" ,")
+    camera_cue = VIDEO_CAMERA_CUES.get((motion or "").strip().lower(), "")
+
+    if has_first_frame:
+        if clean_action:
+            parts = [
+                f"Animate the image smoothly with natural lifelike character motion and ambient movement: {clean_action}"
+            ]
+        elif clean_base:
+            # 将静态生图里的“站桩”引导为自然肢体与表情微动作
+            lively_base = re.sub(
+                r"\bstanding\b",
+                "moving naturally while standing",
+                clean_base,
+                flags=re.I,
+            )
+            parts = [
+                "Bring the subjects in this image to life with natural lively motion—head turns, blinking, "
+                "expressive facial reactions, slight hand gestures and natural breathing, plus ambient background motion. "
+                f"Scene: {lively_base}"
+            ]
+        else:
+            parts = [
+                "Bring the subjects in this image to life with natural lively motion, subtle head turns, "
+                "blinking, hand gestures and ambient background movement"
+            ]
+        if camera_cue and camera_cue.lower() not in parts[0].lower():
+            parts.append(camera_cue)
+        return ", ".join(parts)
+
+    core = clean_action or clean_base or "gentle natural motion, subtle ambient sound, cinematic"
+    parts = [p for p in (clean_prefix, core) if p]
+    joined = ", ".join(parts)
+    if camera_cue and camera_cue.lower() not in joined.lower():
+        joined = f"{joined}, {camera_cue}"
+    return joined
 
 
 def pick_prompt_node(workflow, pinned_id=None):

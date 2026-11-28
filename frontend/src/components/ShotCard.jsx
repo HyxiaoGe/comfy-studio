@@ -58,6 +58,7 @@ export default function ShotCard({
   videoWorkflowLoaded = false,
   cloudVideoConfigured = false,
   onChangePrompt,
+  onChangeVideoPrompt,
   onChangeNarration,
   onChangeMotion,
   onChangeDuration,
@@ -77,6 +78,7 @@ export default function ShotCard({
   const audioRef = useRef(null);
   const [playingAudio, setPlayingAudio] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
+  const [videoPromptExpanded, setVideoPromptExpanded] = useState(false);
 
   const imgBusy = shot.status === 'queued' || shot.status === 'running';
   const vidBusy = shot.videoStatus === 'queued' || shot.videoStatus === 'running';
@@ -548,6 +550,45 @@ export default function ShotCard({
           ) : null}
         </div>
 
+        {(videoWorkflowLoaded || cloudVideoConfigured) && onChangeVideoPrompt ? (
+          <div className="rounded-lg border border-indigo-500/20 bg-indigo-950/15">
+            <button
+              type="button"
+              onClick={() => setVideoPromptExpanded((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-indigo-200/85 hover:text-indigo-100 cursor-pointer"
+            >
+              <span className="truncate">
+                <strong className="text-indigo-300 font-medium mr-1.5">视频动作:</strong>
+                {shot.videoPrompt?.trim()
+                  ? shot.videoPrompt
+                  : `自动注入自然人物微动作 + 运镜（${
+                      MOTION_OPTIONS.find((m) => m.value === shot.motion)?.label || '缓慢放大'
+                    }），点击可单独精调`}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                  videoPromptExpanded ? 'rotate-180 text-indigo-300' : ''
+                }`}
+              />
+            </button>
+            {videoPromptExpanded ? (
+              <div className="px-2.5 pb-2.5 pt-2 border-t border-indigo-500/20 space-y-1">
+                <AutoGrowTextarea
+                  value={shot.videoPrompt || ''}
+                  onChange={(e) => onChangeVideoPrompt(e.target.value)}
+                  minRows={2}
+                  maxRows={5}
+                  placeholder="可选：只控制角色/画面如何动（不改原绘图词，支持中/英文，例如：Walter turns his head toward the stall, gestures and speaks, Jesse blinks and nods）"
+                  className="w-full rounded-md border border-indigo-500/30 bg-[#0b101b] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-400">
+                  生成视频时会自动联动下方「运镜」方向；留空则自动为角色注入自然微动作与微表情。
+                </p>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {shot.error || shot.videoError ? (
           <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300">
             {shot.videoError || shot.error}
@@ -557,27 +598,26 @@ export default function ShotCard({
         {/* Bottom Motion & Reroll Bar */}
         <div className="mt-auto pt-0.5 flex items-center justify-between gap-2.5 flex-wrap">
           <div className="flex items-center gap-2.5 flex-wrap">
-            {!showingVideo ? (
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] text-slate-400 font-medium">运镜</span>
-                <SelectDropdown
-                  size="sm"
-                  className="w-[150px]"
-                  value={shot.motion}
-                  onChange={onChangeMotion}
-                  options={MOTION_OPTIONS}
-                  renderIcon={(opt) => {
-                    const IconComp = MOTION_ICONS[opt.icon];
-                    return IconComp ? <IconComp className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> : null;
-                  }}
-                />
-              </div>
-            ) : (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-slate-400 font-medium">运镜</span>
+              <SelectDropdown
+                size="sm"
+                className="w-[150px]"
+                value={shot.motion}
+                onChange={onChangeMotion}
+                options={MOTION_OPTIONS}
+                renderIcon={(opt) => {
+                  const IconComp = MOTION_ICONS[opt.icon];
+                  return IconComp ? <IconComp className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> : null;
+                }}
+              />
+            </div>
+            {showingVideo ? (
               <span className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-200">
                 <Film className="w-3 h-3 text-indigo-400" />
                 <span>AI 原生动态{shot.videoDuration ? ` · ${shot.videoDuration}s` : ''}</span>
               </span>
-            )}
+            ) : null}
 
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] text-slate-400 font-medium">时长</span>

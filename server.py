@@ -68,7 +68,7 @@ from core.tts_client import (  # noqa: E402
     get_tts_config,
     synthesize_speech,
 )
-from core.video_runner import build_video_workflow  # noqa: E402
+from core.video_runner import build_video_prompt, build_video_workflow  # noqa: E402
 
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
@@ -269,7 +269,14 @@ def new_video_job(
     norm_shots = []
     uids = []
     for idx, s in enumerate(shots):
-        p = merge_prompt(prefix, s.get("prompt") or "")
+        ff = (s.get("first_frame_filename") or "").strip()
+        p = build_video_prompt(
+            base_prompt=s.get("prompt") or "",
+            video_prompt=s.get("video_prompt") or "",
+            motion=s.get("motion") or "",
+            prefix=prefix,
+            has_first_frame=bool(ff),
+        )
         try:
             dur = max(3.0, min(10.0, float(s.get("duration") or 5.0)))
         except (TypeError, ValueError):
@@ -282,7 +289,7 @@ def new_video_job(
             "uid": uid,
             "prompt": p,
             "duration": dur,
-            "first_frame_filename": s.get("first_frame_filename") or "",
+            "first_frame_filename": ff,
         })
     clean_refs = [
         str(r.get("filename") or "").strip()
@@ -1337,8 +1344,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": f"第 {idx + 1} 个分镜格式不对"}, 400)
                 return
             prompt = (item.get("prompt") or "").strip()
+            video_prompt = (item.get("video_prompt") or "").strip()
+            motion = (item.get("motion") or "").strip()
             ff = (item.get("first_frame_filename") or "").strip()
-            if not prompt and not ff:
+            if not prompt and not video_prompt and not ff:
                 self._json({"error": f"第 {idx + 1} 个分镜缺少提示词或参考首帧图"}, 400)
                 return
             if ff:
@@ -1350,7 +1359,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
             cleaned_shots.append({
                 "uid": item.get("uid") if isinstance(item.get("uid"), str) else "",
-                "prompt": prompt or "gentle natural motion, subtle ambient sound, cinematic",
+                "prompt": prompt,
+                "video_prompt": video_prompt,
+                "motion": motion,
                 "duration": item.get("duration") or 5.0,
                 "first_frame_filename": ff,
             })

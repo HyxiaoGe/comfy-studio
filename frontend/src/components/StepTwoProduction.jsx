@@ -44,6 +44,7 @@ export default function StepTwoProduction({
   ttsCount,
   onAddShot,
   onChangePrompt,
+  onChangeVideoPrompt,
   onChangeNarration,
   onChangeMotion,
   onChangeDuration,
@@ -379,6 +380,7 @@ export default function StepTwoProduction({
             videoWorkflowLoaded={videoWorkflowLoaded}
             cloudVideoConfigured={cloudVideoConfigured}
             onChangePrompt={(val) => onChangePrompt(shot.uid, val)}
+            onChangeVideoPrompt={(val) => onChangeVideoPrompt?.(shot.uid, val)}
             onChangeNarration={(val) => onChangeNarration(shot.uid, val)}
             onChangeMotion={(val) => onChangeMotion(shot.uid, val)}
             onChangeDuration={(val) => onChangeDuration(shot.uid, val)}
