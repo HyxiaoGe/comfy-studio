@@ -148,6 +148,7 @@ export default function App() {
   const bgmTimerRef = useRef(null);
   const saveTimerRef = useRef(null);
   const initializedRef = useRef(false);
+  const manualEngineRef = useRef(false);
 
   const stateRef = useRef({});
   stateRef.current = {
@@ -314,6 +315,7 @@ export default function App() {
     if (ASPECT_RATIOS.some((a) => a.value === av)) {
       setAspectValue(av);
     }
+    manualEngineRef.current = false;
     setRefImages(Array.isArray(proj.ref_images) ? proj.ref_images : []);
     const hydrated = (proj.shots || []).map((s, idx) => {
       const m = /^shot_(\d+)$/.exec(s.uid || '');
@@ -467,6 +469,19 @@ export default function App() {
       setHealth(null);
     }
   }, [batchRunning]);
+
+  useEffect(() => {
+    if (
+      !manualEngineRef.current &&
+      refImages.length > 0 &&
+      health?.kontext_ready &&
+      imageEngine !== 'kontext'
+    ) {
+      setImageEngine('kontext');
+    } else if (refImages.length === 0 && imageEngine === 'kontext') {
+      setImageEngine('sdxl');
+    }
+  }, [health?.kontext_ready, refImages, imageEngine]);
 
   const resumeBatchPolling = useCallback(
     (jobId, submittedUids, jobType = 'image') => {
@@ -1654,7 +1669,10 @@ export default function App() {
       const nextRefs = [...refImages, nextItem];
       stateRef.current = { ...stateRef.current, refImages: nextRefs };
       setRefImages(nextRefs);
-      if (health?.kontext_ready) setImageEngine('kontext');
+      if (health?.kontext_ready) {
+        manualEngineRef.current = false;
+        setImageEngine('kontext');
+      }
       await saveProjectNow({ ...stateRef.current, refImages: nextRefs });
       pushToast(`已添加角色参考图：${nextItem.name}`, 'success');
     } catch (e) {
@@ -1870,7 +1888,10 @@ export default function App() {
               kontextReady={Boolean(health?.kontext_ready)}
               refImages={refImages}
               imageEngine={imageEngine}
-              onImageEngineChange={setImageEngine}
+              onImageEngineChange={(val) => {
+                manualEngineRef.current = true;
+                setImageEngine(val);
+              }}
               cloudVideoConfigured={Boolean(health?.cloud_video_configured)}
               cloudVideoModels={health?.cloud_video_models || []}
               videoProvider={videoProvider}

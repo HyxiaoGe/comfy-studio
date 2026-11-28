@@ -210,7 +210,6 @@ def new_job(
     ref_images=None,
 ):
     job_id = uuid.uuid4().hex[:12]
-    full_prompts = [merge_prompt(prefix, p) for p in prompts]
     w, h = _normalize_size(width, height)
     clean_uids = [u if isinstance(u, str) else "" for u in (shot_uids or [])]
     clean_refs = [
@@ -222,6 +221,8 @@ def new_job(
         if isinstance(r, dict) and _safe_filename(str(r.get("filename") or "").strip())
     ]
     norm_engine = "kontext" if (engine or "").strip().lower() == "kontext" and clean_refs else "sdxl"
+    # Kontext 直接使用分镜自身描述配合参考图锁定角色外貌，避免被 SDXL 通用角色前缀里的衣着/发型描述覆盖
+    full_prompts = [p.strip() for p in prompts] if norm_engine == "kontext" else [merge_prompt(prefix, p) for p in prompts]
     job = {
         "id": job_id,
         "project_id": project_id or "",

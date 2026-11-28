@@ -31,12 +31,10 @@
     }
   },
   "4": {
-    "class_type": "CLIPTextEncodeFlux",
+    "class_type": "CLIPTextEncode",
     "inputs": {
       "clip": ["2", 0],
-      "clip_l": "",
-      "t5xxl": "",
-      "guidance": 2.5
+      "text": ""
     },
     "_meta": {
       "title": "Flux 文本编码"
@@ -56,7 +54,7 @@
     "class_type": "FluxGuidance",
     "inputs": {
       "conditioning": ["5", 0],
-      "guidance": 2.5
+      "guidance": 3.0
     },
     "_meta": {
       "title": "Flux 引导系数"

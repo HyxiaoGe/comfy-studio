@@ -109,7 +109,7 @@ def build_kontext_workflow(
     clip_l_name=None,
     t5_name=None,
     vae_name=None,
-    guidance=2.5,
+    guidance=3.0,
     steps=20,
 ):
     """基于 FLUX.1 Kontext API 模板构造角色参考跨场景工作流（支持 1~3 张参考图自动拼接）。"""
@@ -118,7 +118,18 @@ def build_kontext_workflow(
         raise ValueError("FLUX.1 Kontext 需要至少 1 张参考图")
 
     wf = copy.deepcopy(template)
-    clean_prompt = (prompt or "").strip()
+    clean_prompt = (prompt or "").strip().rstrip(" ,.")
+    if clean_prompt and "reference image" not in clean_prompt.lower():
+        kontext_prompt = (
+            "Using the exact same person or people shown in the reference image, "
+            "keep their exact faces, facial features, hairstyles, facial hair, glasses, "
+            "and outfits unchanged. "
+            f"{clean_prompt}, natural realistic lighting on faces, 35mm movie still, high facial likeness"
+        )
+    else:
+        kontext_prompt = clean_prompt or (
+            "Keep the exact same person or people from the reference image unchanged."
+        )
     try:
         w = max(512, min(2048, int(width or 1344)))
         h = max(512, min(2048, int(height or 768)))
@@ -143,9 +154,12 @@ def build_kontext_workflow(
         wf["3"]["inputs"]["vae_name"] = vae_name
 
     if "4" in wf:
-        wf["4"]["inputs"]["clip_l"] = clean_prompt
-        wf["4"]["inputs"]["t5xxl"] = clean_prompt
-        wf["4"]["inputs"]["guidance"] = float(guidance)
+        if wf["4"].get("class_type") == "CLIPTextEncode":
+            wf["4"]["inputs"]["text"] = kontext_prompt
+        else:
+            wf["4"]["inputs"]["clip_l"] = kontext_prompt
+            wf["4"]["inputs"]["t5xxl"] = kontext_prompt
+            wf["4"]["inputs"]["guidance"] = float(guidance)
     if "6" in wf:
         wf["6"]["inputs"]["guidance"] = float(guidance)
     if "8" in wf:
