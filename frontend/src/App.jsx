@@ -108,6 +108,10 @@ export default function App() {
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [autoAlignTts, setAutoAlignTts] = useState(true);
   const [keepVideoAudio, setKeepVideoAudio] = useState(true);
+  const [refImages, setRefImages] = useState([]);
+  const [imageEngine, setImageEngine] = useState('sdxl'); // sdxl | kontext
+  const [videoProvider, setVideoProvider] = useState('local'); // local | bailian
+  const [cloudVideoModel, setCloudVideoModel] = useState('wan2.6-i2v-flash');
   const [audioFiles, setAudioFiles] = useState([]);
   const [bgmFilename, setBgmFilename] = useState('');
   const [bgmVolume, setBgmVolume] = useState(0.32);
@@ -155,6 +159,7 @@ export default function App() {
     seed,
     aspectValue,
     shots,
+    refImages,
   };
 
   const aspect = useMemo(
@@ -203,6 +208,7 @@ export default function App() {
       seed: Number.isFinite(cur.seed) ? cur.seed : 42,
       width: asp.width,
       height: asp.height,
+      ref_images: cur.refImages || [],
       shots: (cur.shots || []).map((s) => ({
         uid: s.uid,
         prompt: s.prompt,
@@ -308,6 +314,7 @@ export default function App() {
     if (ASPECT_RATIOS.some((a) => a.value === av)) {
       setAspectValue(av);
     }
+    setRefImages(Array.isArray(proj.ref_images) ? proj.ref_images : []);
     const hydrated = (proj.shots || []).map((s, idx) => {
       const m = /^shot_(\d+)$/.exec(s.uid || '');
       if (m) uidRef.current = Math.max(uidRef.current, Number(m[1]) + 1);
@@ -384,6 +391,7 @@ export default function App() {
       if (!nextShots.length) {
         throw new Error('AI 未返回有效分镜，请调整创意后再试');
       }
+      const nextRefs = source === 'home' ? [] : stateRef.current.refImages || [];
       const nextState = {
         projectId: '',
         title: sb.title || cleanIdea.slice(0, 18),
@@ -393,8 +401,10 @@ export default function App() {
         seed: stateRef.current.seed || 42,
         aspectValue: stateRef.current.aspectValue || '1344x768',
         shots: nextShots,
+        refImages: nextRefs,
       };
       setMode(targetMode);
+      setRefImages(nextRefs);
       setProjectId(null);
       setComposeState((prev) => ({ ...prev, visible: false, videoUrl: '' }));
       setTitle(nextState.title);
@@ -939,6 +949,8 @@ export default function App() {
     setGpuProgress({ text: '正在提交批量队列…', done: 0, total: activeShots.length, busy: true });
 
     try {
+      const useKontext =
+        imageEngine === 'kontext' && refImages.length > 0 && Boolean(health?.kontext_ready);
       const r = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -951,6 +963,8 @@ export default function App() {
           seed: nextSeed,
           width: aspect.width,
           height: aspect.height,
+          engine: useKontext ? 'kontext' : 'sdxl',
+          ref_images: useKontext ? refImages : [],
         }),
       });
       const data = await r.json();
@@ -1003,6 +1017,7 @@ export default function App() {
     setGpuProgress({ text: '正在提交 H3 视频队列…', done: 0, total: activeShots.length, busy: true });
 
     try {
+      const activeProvider = videoProvider === 'bailian' && health?.cloud_video_configured ? 'bailian' : 'local';
       const r = await fetch('/api/generate-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1012,6 +1027,9 @@ export default function App() {
           seed: nextSeed,
           width: aspect.width,
           height: aspect.height,
+          provider: activeProvider,
+          cloud_model: cloudVideoModel,
+          ref_images: refImages,
           shots: activeShots.map((s) => ({
             uid: s.uid,
             prompt: s.prompt.trim(),
@@ -1096,6 +1114,8 @@ export default function App() {
     );
 
     try {
+      const useKontext =
+        imageEngine === 'kontext' && refImages.length > 0 && Boolean(health?.kontext_ready);
       const r = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1108,6 +1128,8 @@ export default function App() {
           seed: nextSeed,
           width: aspect.width,
           height: aspect.height,
+          engine: useKontext ? 'kontext' : 'sdxl',
+          ref_images: useKontext ? refImages : [],
         }),
       });
       const data = await r.json();
@@ -1166,7 +1188,7 @@ export default function App() {
     }
   };
 
-  const handleGenerateVideoSingle = async (uid, useFirstFrame = false) => {
+  const handleGenerateVideoSingle = async (uid, useFirstFrame = false, providerOverride = null) => {
     const target = (stateRef.current.shots || []).find((s) => s.uid === uid);
     if (!target) return;
     const prompt = (target.prompt || '').trim();
@@ -1196,6 +1218,9 @@ export default function App() {
       prev.map((s) => (s.uid === uid ? { ...s, videoStatus: 'queued', videoError: '' } : s))
     );
 
+    const activeProvider =
+      providerOverride || (videoProvider === 'bailian' && health?.cloud_video_configured ? 'bailian' : 'local');
+
     try {
       const r = await fetch('/api/generate-video', {
         method: 'POST',
@@ -1206,6 +1231,9 @@ export default function App() {
           seed: nextSeed,
           width: aspect.width,
           height: aspect.height,
+          provider: activeProvider,
+          cloud_model: cloudVideoModel,
+          ref_images: refImages,
           shots: [
             {
               uid,
@@ -1472,8 +1500,10 @@ export default function App() {
       seed,
       aspectValue,
       shots: blankShots,
+      refImages: [],
     };
     setMode(homeCreationMode);
+    setRefImages([]);
     setProjectId(null);
     setTitle(nextState.title);
     setPrefix(nextState.prefix);
@@ -1596,6 +1626,53 @@ export default function App() {
 
   const addShot = () => {
     setShots((prev) => [...prev, buildShot('', prev.length)]);
+    scheduleSave();
+  };
+
+  const handleUploadRefImage = async (file) => {
+    if (refImages.length >= 3) {
+      pushToast('最多上传 3 张角色参考图', 'info');
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      const r = await fetch('/api/upload-image', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name),
+        },
+        body: buf,
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      const nextItem = {
+        id: `ref_${Date.now().toString(36)}`,
+        name: `角色${refImages.length + 1}`,
+        filename: data.filename,
+      };
+      const nextRefs = [...refImages, nextItem];
+      stateRef.current = { ...stateRef.current, refImages: nextRefs };
+      setRefImages(nextRefs);
+      if (health?.kontext_ready) setImageEngine('kontext');
+      await saveProjectNow({ ...stateRef.current, refImages: nextRefs });
+      pushToast(`已添加角色参考图：${nextItem.name}`, 'success');
+    } catch (e) {
+      pushToast(`上传参考图失败：${e.message}`, 'error');
+    }
+  };
+
+  const handleRenameRefImage = (idOrIdx, val) => {
+    setRefImages((prev) =>
+      prev.map((item, idx) =>
+        item.id === idOrIdx || idx === idOrIdx ? { ...item, name: val } : item
+      )
+    );
+    scheduleSave();
+  };
+
+  const handleRemoveRefImage = (idOrIdx) => {
+    setRefImages((prev) => prev.filter((item, idx) => item.id !== idOrIdx && idx !== idOrIdx));
     scheduleSave();
   };
 
@@ -1750,6 +1827,11 @@ export default function App() {
               onDuplicateShot={(idx) => duplicateShot(idx, shots[idx])}
               onDeleteShot={deleteShot}
               onNextStep={() => navigateStep(2)}
+              refImages={refImages}
+              onUploadRefImage={handleUploadRefImage}
+              onRenameRefImage={handleRenameRefImage}
+              onRemoveRefImage={handleRemoveRefImage}
+              kontextReady={Boolean(health?.kontext_ready)}
             />
           ) : activeStep === 2 ? (
             <StepTwoProduction
@@ -1785,7 +1867,22 @@ export default function App() {
               onDelete={deleteShot}
               onReroll={handleRerollShot}
               videoWorkflowLoaded={Boolean(health?.video_workflow_loaded)}
-              onGenerateVideoSingle={handleGenerateVideoSingle}
+              kontextReady={Boolean(health?.kontext_ready)}
+              refImages={refImages}
+              imageEngine={imageEngine}
+              onImageEngineChange={setImageEngine}
+              cloudVideoConfigured={Boolean(health?.cloud_video_configured)}
+              cloudVideoModels={health?.cloud_video_models || []}
+              videoProvider={videoProvider}
+              onVideoProviderChange={setVideoProvider}
+              cloudVideoModel={cloudVideoModel}
+              onCloudVideoModelChange={setCloudVideoModel}
+              onGenerateVideoSingle={(uid, useFirstFrame) =>
+                handleGenerateVideoSingle(uid, useFirstFrame, null)
+              }
+              onGenerateCloudVideoSingle={(uid, useFirstFrame) =>
+                handleGenerateVideoSingle(uid, useFirstFrame, 'bailian')
+              }
               onToggleUseVideo={toggleShotUseVideo}
               onUploadImage={handleUploadShotImage}
               onPreview={setLightboxSrc}

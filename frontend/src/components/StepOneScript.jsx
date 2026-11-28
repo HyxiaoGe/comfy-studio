@@ -17,6 +17,8 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Upload,
+  UserCheck,
   Wand2,
   X,
 } from 'lucide-react';
@@ -191,7 +193,13 @@ export default function StepOneScript({
   onDuplicateShot,
   onDeleteShot,
   onNextStep,
+  refImages = [],
+  onUploadRefImage,
+  onRenameRefImage,
+  onRemoveRefImage,
+  kontextReady = false,
 }) {
+  const refInputRef = useRef(null);
   const [chipName, setChipName] = useState('');
   const [viewMode, setViewMode] = useState(() => (shots.length >= 8 ? 'outline' : 'detail'));
   const [activeIndex, setActiveIndex] = useState(0);
@@ -505,6 +513,98 @@ export default function StepOneScript({
               <span>保存</span>
             </button>
           </div>
+        </div>
+
+        {/* Character Reference Images (for Role Crossing / FLUX.1 Kontext) */}
+        <div className="rounded-xl border border-slate-800/90 bg-[#0c121e]/80 p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+              <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <span>固定角色参考图（可选）</span>
+            </span>
+            <span
+              className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                kontextReady
+                  ? 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
+                  : 'text-slate-400 border-slate-700 bg-slate-900'
+              }`}
+              title={
+                kontextReady
+                  ? 'Windows FLUX.1 Kontext 已就绪，可在 Step 2 开启锁角色出图'
+                  : 'Windows 放好 FLUX.1 Kontext 权重后自动解锁'
+              }
+            >
+              {kontextReady ? 'Kontext 就绪' : '待配 Kontext'}
+            </span>
+          </div>
+
+          <input
+            ref={refInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onUploadRefImage?.(file);
+              e.target.value = '';
+            }}
+          />
+
+          {refImages.length > 0 ? (
+            <div className="grid grid-cols-3 gap-2">
+              {refImages.map((ref, idx) => (
+                <div
+                  key={ref.id || ref.filename || idx}
+                  className="group relative rounded-lg border border-slate-700/80 bg-[#090d14] overflow-hidden flex flex-col"
+                >
+                  <div className="aspect-square overflow-hidden bg-black">
+                    <img
+                      src={`/results/${encodeURIComponent(ref.filename)}`}
+                      alt={ref.name || `角色${idx + 1}`}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={ref.name || ''}
+                    onChange={(e) => onRenameRefImage?.(ref.id || idx, e.target.value)}
+                    placeholder={`角色${idx + 1}`}
+                    className="w-full bg-[#0c121e] px-1.5 py-1 text-[10px] text-slate-200 text-center border-t border-slate-800 focus:outline-none focus:text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onRemoveRefImage?.(ref.id || idx)}
+                    title="移除参考图"
+                    className="opacity-0 group-hover:opacity-100 absolute top-1 right-1 rounded-full bg-slate-950/85 border border-white/15 p-0.5 text-slate-300 hover:text-rose-300 cursor-pointer transition-opacity"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              {refImages.length < 3 ? (
+                <button
+                  type="button"
+                  onClick={() => refInputRef.current?.click()}
+                  className="aspect-square rounded-lg border border-dashed border-slate-700/80 hover:border-emerald-500/60 bg-[#090d14]/60 flex flex-col items-center justify-center gap-1 text-[10px] text-slate-400 hover:text-emerald-300 transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>再传一张</span>
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => refInputRef.current?.click()}
+              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-700/80 hover:border-emerald-500/60 bg-[#090d14]/60 py-2 text-xs text-slate-400 hover:text-emerald-200 transition-colors cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-emerald-400" />
+              <span>上传主角/场景参考图（最多 3 张）</span>
+            </button>
+          )}
+          <p className="text-[10px] text-slate-500 leading-relaxed">
+            做“固定角色穿越到新场景”时上传主角剧照/三视图，Step 2 可一键用 Kontext 锁角色生成分镜图。
+          </p>
         </div>
 
         {/* Aspect Ratio */}

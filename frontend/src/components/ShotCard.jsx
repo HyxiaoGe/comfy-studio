@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Captions,
   ChevronDown,
+  Cloud,
   Copy,
   Download,
   Film,
@@ -55,6 +56,7 @@ export default function ShotCard({
   batchRunning,
   ttsBusy,
   videoWorkflowLoaded = false,
+  cloudVideoConfigured = false,
   onChangePrompt,
   onChangeNarration,
   onChangeMotion,
@@ -65,6 +67,7 @@ export default function ShotCard({
   onDelete,
   onReroll,
   onGenerateVideo,
+  onGenerateCloudVideo,
   onToggleUseVideo,
   onGenerateTts,
   onUploadImage,
@@ -608,19 +611,36 @@ export default function ShotCard({
                 disabled={isBusy}
                 title={
                   hasImage
-                    ? '以当前分镜图为首帧，使用 MiniMax H3 生成 5s 动态视频与原生音效'
-                    : '直接用 MiniMax H3 文生视频（含原生环境音）'
+                    ? '以当前分镜图为首帧，使用本地 MiniMax H3（免费）生成 5s 动态视频'
+                    : '使用本地 MiniMax H3（免费）文生视频'
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/45 bg-indigo-500/15 hover:bg-indigo-500/30 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-indigo-200 transition-colors cursor-pointer"
               >
                 <Video className={`w-3.5 h-3.5 text-indigo-300 ${vidBusy ? 'animate-pulse' : ''}`} />
                 <span>
                   {hasVideo
-                    ? '重拍 AI 视频'
+                    ? '本地重拍 (H3)'
                     : hasImage
-                    ? '首帧图生视频 (H3)'
-                    : '生成 AI 视频 (H3)'}
+                    ? '首帧图生视频 (本地)'
+                    : '本地生视频 (H3)'}
                 </span>
+              </button>
+            ) : null}
+
+            {cloudVideoConfigured ? (
+              <button
+                type="button"
+                onClick={() => onGenerateCloudVideo?.(hasImage)}
+                disabled={isBusy}
+                title={
+                  hasImage
+                    ? '使用阿里云百炼万相（wan2.6-i2v-flash）单镜图生视频试水（按量计费）'
+                    : '使用阿里云百炼万相单镜文生视频试水（按量计费）'
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/30 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-sky-200 transition-colors cursor-pointer"
+              >
+                <Cloud className={`w-3.5 h-3.5 text-sky-300 ${vidBusy ? 'animate-pulse' : ''}`} />
+                <span>{hasImage ? '云端图生 (万相)' : '云端视频 (万相)'}</span>
               </button>
             ) : null}
           </div>

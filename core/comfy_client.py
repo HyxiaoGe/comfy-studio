@@ -52,6 +52,70 @@ def check_comfyui_health(server=DEFAULT_SERVER, timeout=3):
         return False
 
 
+def _pick_first_matching(items, predicates):
+    for pred in predicates:
+        for name in items:
+            if pred(name.lower()):
+                return name
+    return ""
+
+
+def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
+    """探测 ComfyUI 已安装的 Kontext/SDXL/LoRA 权重文件，用于自动解锁工作流。"""
+    base = server.rstrip("/")
+    empty = {
+        "kontext_ready": False,
+        "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": ""},
+        "checkpoints": [],
+        "loras": [],
+    }
+    try:
+        def get_list(cls_name, key):
+            info = http_json("GET", f"{base}/object_info/{cls_name}", timeout=timeout)
+            req = ((info.get(cls_name) or {}).get("input") or {}).get("required") or {}
+            spec = req.get(key)
+            if isinstance(spec, list) and spec and isinstance(spec[0], list):
+                return [str(x) for x in spec[0]]
+            return []
+
+        unets = get_list("UNETLoader", "unet_name")
+        clips = get_list("DualCLIPLoader", "clip_name1")
+        vaes = get_list("VAELoader", "vae_name")
+        ckpts = get_list("CheckpointLoaderSimple", "ckpt_name")
+        loras = get_list("LoraLoader", "lora_name")
+    except Exception:  # noqa: BLE001
+        return empty
+
+    k_unet = _pick_first_matching(
+        unets,
+        [lambda s: "kontext" in s and "fp8" in s, lambda s: "kontext" in s],
+    )
+    k_clipl = _pick_first_matching(clips, [lambda s: "clip_l" in s])
+    k_t5 = _pick_first_matching(
+        clips,
+        [lambda s: "t5xxl" in s and "fp8" in s, lambda s: "t5xxl" in s],
+    )
+    k_vae = _pick_first_matching(
+        vaes,
+        [lambda s: s == "ae.safetensors", lambda s: "flux" in s and "ae" in s],
+    )
+    kontext_ready = bool(k_unet and k_clipl and k_t5 and k_vae)
+
+    img_ckpts = [c for c in ckpts if "ace_step" not in c.lower()]
+    img_loras = [l for l in loras if "minimax_h3" not in l.lower()]
+    return {
+        "kontext_ready": kontext_ready,
+        "kontext_models": {
+            "unet": k_unet,
+            "clip_l": k_clipl,
+            "t5": k_t5,
+            "vae": k_vae,
+        },
+        "checkpoints": img_ckpts,
+        "loras": img_loras,
+    }
+
+
 def text_key(node):
     """返回节点里存放提示词的输入字段名：优先 text，其次 prompt。"""
     inputs = node.get("inputs") or {}

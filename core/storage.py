@@ -109,6 +109,14 @@ class StudioStorage:
             self._conn.execute(
                 "ALTER TABLE jobs ADD COLUMN shot_uids_json TEXT NOT NULL DEFAULT '[]'"
             )
+        pcols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        if "refs_json" not in pcols:
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]'"
+            )
         self._conn.commit()
 
     def close(self):
@@ -151,6 +159,10 @@ class StudioStorage:
         shots = _json_loads(row["shots_json"], [])
         if not isinstance(shots, list):
             shots = []
+        keys = row.keys()
+        ref_images = _json_loads(row["refs_json"], []) if "refs_json" in keys else []
+        if not isinstance(ref_images, list):
+            ref_images = []
         return {
             "id": row["id"],
             "title": row["title"],
@@ -161,6 +173,7 @@ class StudioStorage:
             "width": row["width"],
             "height": row["height"],
             "shots": shots,
+            "ref_images": ref_images,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -182,6 +195,7 @@ class StudioStorage:
         if not isinstance(height, int) or isinstance(height, bool):
             height = 768
         shots = data.get("shots") if isinstance(data.get("shots"), list) else []
+        ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
 
         with self._lock:
             existing = self._conn.execute(
@@ -192,8 +206,8 @@ class StudioStorage:
                 """
                 INSERT INTO projects (
                     id, title, mode, prefix, negative_prompt, seed,
-                    width, height, shots_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    width, height, shots_json, refs_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     mode = excluded.mode,
@@ -203,11 +217,12 @@ class StudioStorage:
                     width = excluded.width,
                     height = excluded.height,
                     shots_json = excluded.shots_json,
+                    refs_json = excluded.refs_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     pid, title, mode, prefix, negative, seed,
-                    width, height, _json_dumps(shots), created_at, now,
+                    width, height, _json_dumps(shots), _json_dumps(ref_images), created_at, now,
                 ),
             )
             self._conn.commit()

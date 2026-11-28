@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Cloud,
+  Cpu,
   LayoutGrid,
   LayoutList,
   Loader2,
@@ -10,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Sparkles,
+  UserCheck,
   Volume2,
 } from 'lucide-react';
 import { DEFAULT_TTS_VOICES } from '../data/presets';
@@ -55,7 +58,18 @@ export default function StepTwoProduction({
   onNextStep,
   onBlockedNextStep,
   videoWorkflowLoaded = false,
+  kontextReady = false,
+  refImages = [],
+  imageEngine = 'sdxl',
+  onImageEngineChange,
+  cloudVideoConfigured = false,
+  cloudVideoModels = [],
+  videoProvider = 'local',
+  onVideoProviderChange,
+  cloudVideoModel = 'wan2.6-i2v-flash',
+  onCloudVideoModelChange,
   onGenerateVideoSingle,
+  onGenerateCloudVideoSingle,
   onToggleUseVideo,
 }) {
   const [highlightPrimary, setHighlightPrimary] = useState(false);
@@ -82,9 +96,14 @@ export default function StepTwoProduction({
   const primaryDisabled =
     isProducing ||
     (promptShots.length === 0 && narrShots.length === 0) ||
-    (isVideoMode && !videoWorkflowLoaded);
+    (isVideoMode && videoProvider === 'local' && !videoWorkflowLoaded) ||
+    (isVideoMode && videoProvider === 'bailian' && !cloudVideoConfigured);
 
-  const defaultVerb = isVideoMode ? '动态视频' : '分镜图';
+  const defaultVerb = isVideoMode
+    ? videoProvider === 'bailian'
+      ? '云端视频'
+      : '动态视频'
+    : '分镜图';
   let primaryLabel =
     narrShots.length > 0 && ttsConfigured
       ? `一键生成配音与${defaultVerb}`
@@ -234,6 +253,53 @@ export default function StepTwoProduction({
               {aspect.width}×{aspect.height}
             </span>
           </span>
+
+          {!isVideoMode && refImages.length > 0 ? (
+            <SegmentedControl
+              size="xs"
+              variant="subtle"
+              value={imageEngine}
+              onChange={(val) => {
+                if (val === 'kontext' && !kontextReady) return;
+                onImageEngineChange?.(val);
+              }}
+              options={[
+                { value: 'sdxl', label: 'SDXL', icon: Cpu, title: '本地 SDXL 极速出图' },
+                {
+                  value: 'kontext',
+                  label: kontextReady ? `Kontext (${refImages.length}图)` : 'Kontext (未就绪)',
+                  icon: UserCheck,
+                  title: kontextReady
+                    ? '使用 FLUX.1 Kontext 锁定角色参考图跨场景出图'
+                    : 'Windows 放好 FLUX.1 Kontext 权重后自动解锁',
+                },
+              ]}
+            />
+          ) : null}
+
+          {isVideoMode && cloudVideoConfigured ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <SegmentedControl
+                size="xs"
+                variant="subtle"
+                value={videoProvider}
+                onChange={(val) => onVideoProviderChange?.(val)}
+                options={[
+                  { value: 'local', label: '本地 H3 (免费)', icon: Cpu, title: 'Windows RTX 3060 免费本地生成' },
+                  { value: 'bailian', label: '百炼万相 (云端)', icon: Cloud, title: '阿里云百炼 API（按量计费，建议先用单镜试水）' },
+                ]}
+              />
+              {videoProvider === 'bailian' && cloudVideoModels.length > 0 ? (
+                <SelectDropdown
+                  size="sm"
+                  className="w-[178px]"
+                  value={cloudVideoModel}
+                  onChange={onCloudVideoModelChange}
+                  options={cloudVideoModels}
+                />
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {/* Right: View toggle + Navigation */}
@@ -311,6 +377,7 @@ export default function StepTwoProduction({
             batchRunning={batchRunning}
             ttsBusy={generatingTts || ttsBusyUid === shot.uid}
             videoWorkflowLoaded={videoWorkflowLoaded}
+            cloudVideoConfigured={cloudVideoConfigured}
             onChangePrompt={(val) => onChangePrompt(shot.uid, val)}
             onChangeNarration={(val) => onChangeNarration(shot.uid, val)}
             onChangeMotion={(val) => onChangeMotion(shot.uid, val)}
@@ -321,6 +388,7 @@ export default function StepTwoProduction({
             onDelete={() => onDelete(shot.uid)}
             onReroll={() => onReroll(shot.uid)}
             onGenerateVideo={(useFirstFrame) => onGenerateVideoSingle?.(shot.uid, useFirstFrame)}
+            onGenerateCloudVideo={(useFirstFrame) => onGenerateCloudVideoSingle?.(shot.uid, useFirstFrame)}
             onToggleUseVideo={(val) => onToggleUseVideo?.(shot.uid, val)}
             onGenerateTts={() => onGenerateTtsSingle(shot.uid)}
             onUploadImage={(file) => onUploadImage(shot.uid, file)}

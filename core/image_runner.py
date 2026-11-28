@@ -97,6 +97,95 @@ def build_image_workflow(
     return wf
 
 
+def build_kontext_workflow(
+    template,
+    prompt,
+    seed=42,
+    width=1344,
+    height=768,
+    ref_image_names=None,
+    filename_prefix="kontext",
+    unet_name=None,
+    clip_l_name=None,
+    t5_name=None,
+    vae_name=None,
+    guidance=2.5,
+    steps=20,
+):
+    """基于 FLUX.1 Kontext API 模板构造角色参考跨场景工作流（支持 1~3 张参考图自动拼接）。"""
+    refs = [r for r in (ref_image_names or []) if isinstance(r, str) and r.strip()]
+    if not refs:
+        raise ValueError("FLUX.1 Kontext 需要至少 1 张参考图")
+
+    wf = copy.deepcopy(template)
+    clean_prompt = (prompt or "").strip()
+    try:
+        w = max(512, min(2048, int(width or 1344)))
+        h = max(512, min(2048, int(height or 768)))
+    except (TypeError, ValueError):
+        w, h = 1344, 768
+    w -= w % 16
+    h -= h % 16
+
+    try:
+        seed_val = max(0, int(seed))
+    except (TypeError, ValueError):
+        seed_val = 42
+
+    if "1" in wf and unet_name:
+        wf["1"]["inputs"]["unet_name"] = unet_name
+    if "2" in wf:
+        if clip_l_name:
+            wf["2"]["inputs"]["clip_name1"] = clip_l_name
+        if t5_name:
+            wf["2"]["inputs"]["clip_name2"] = t5_name
+    if "3" in wf and vae_name:
+        wf["3"]["inputs"]["vae_name"] = vae_name
+
+    if "4" in wf:
+        wf["4"]["inputs"]["clip_l"] = clean_prompt
+        wf["4"]["inputs"]["t5xxl"] = clean_prompt
+        wf["4"]["inputs"]["guidance"] = float(guidance)
+    if "6" in wf:
+        wf["6"]["inputs"]["guidance"] = float(guidance)
+    if "8" in wf:
+        wf["8"]["inputs"]["width"] = w
+        wf["8"]["inputs"]["height"] = h
+    if "9" in wf:
+        wf["9"]["inputs"]["seed"] = seed_val
+        wf["9"]["inputs"]["steps"] = int(steps)
+    if "16" in wf:
+        wf["16"]["inputs"]["filename_prefix"] = filename_prefix
+
+    # 第 1 张参考图放进节点 10；若有多张，用 ImageStitch 横向拼成一张组合参考再缩放编码
+    wf["10"]["inputs"]["image"] = refs[0]
+    prev_out = ["10", 0]
+    for idx, ref_name in enumerate(refs[1:3], start=1):
+        load_id = f"ref_load_{idx + 1}"
+        stitch_id = f"ref_stitch_{idx + 1}"
+        wf[load_id] = {
+            "class_type": "LoadImage",
+            "inputs": {"image": ref_name},
+            "_meta": {"title": f"加载参考图{idx + 1}"},
+        }
+        wf[stitch_id] = {
+            "class_type": "ImageStitch",
+            "inputs": {
+                "image1": prev_out,
+                "image2": [load_id, 0],
+                "direction": "right",
+                "match_image_size": True,
+                "spacing_width": 0,
+                "spacing_color": "white",
+            },
+            "_meta": {"title": f"拼接参考图{idx + 1}"},
+        }
+        prev_out = [stitch_id, 0]
+
+    wf["11"]["inputs"]["image"] = prev_out
+    return wf
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="ComfyUI 批量生图流水线 —— SDXL")
     ap.add_argument("--images", default="presets/kitchen_cat_images.json", help="图片清单 JSON")
