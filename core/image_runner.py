@@ -131,9 +131,9 @@ def build_kontext_workflow(
         clean_prompt = re.sub(r"\s+,", ",", clean_prompt)
         clean_prompt = re.sub(r"\s{2,}", " ", clean_prompt).strip(" ,.")
         kontext_prompt = (
-            "Edit the reference image to place the exact same subject or people into a new scene while keeping "
-            "their exact faces, ethnicities, facial features, expressions, hairstyles, accessories, "
-            "and exact outfits from the reference image completely unchanged: "
+            "Edit the reference image to place the exact same subject or people into a new scene while preserving "
+            "their exact facial identity, ethnicities, facial features, hairstyles, accessories, "
+            "and outfits from the reference image, while naturally adapting their poses and facial expressions to fit the scene: "
             f"{clean_prompt}. Maintain sharp facial likeness and clear natural daylight on faces."
         )
     else:
