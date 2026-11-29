@@ -217,13 +217,18 @@ def generate_cloud_video(
     if not task_id:
         raise RuntimeError(f"百炼未返回 task_id：{json.dumps(created, ensure_ascii=False)[:400]}")
 
+    print(f"  [百炼视频] 已提交 model={chosen} duration={dur_val}s task_id={task_id}", flush=True)
     poll_headers = {"Authorization": f"Bearer {cfg['api_key']}"}
     task_url = DASHSCOPE_TASK_ENDPOINT.format(task_id=task_id)
     deadline = time.time() + timeout
+    last_status = ""
     while True:
         res = _http_json("GET", task_url, headers=poll_headers, timeout=30)
         out = res.get("output") or {}
         st = (out.get("task_status") or "").upper()
+        if st != last_status:
+            print(f"  [百炼视频] task_id={task_id} status={st or 'UNKNOWN'}", flush=True)
+            last_status = st
         if st == "SUCCEEDED":
             video_url = out.get("video_url")
             if not video_url:

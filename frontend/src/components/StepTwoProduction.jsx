@@ -374,6 +374,7 @@ export default function StepTwoProduction({
             total={shots.length}
             aspect={aspect}
             mode={mode}
+            imageEngine={imageEngine}
             viewMode={viewMode}
             batchRunning={batchRunning}
             ttsBusy={generatingTts || ttsBusyUid === shot.uid}

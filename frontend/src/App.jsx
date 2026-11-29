@@ -1235,12 +1235,14 @@ export default function App() {
         ? target.seed
         : seed) + 1;
 
-    setShots((prev) =>
-      prev.map((s) => (s.uid === uid ? { ...s, videoStatus: 'queued', videoError: '' } : s))
-    );
-
     const activeProvider =
       providerOverride || (videoProvider === 'bailian' && health?.cloud_video_configured ? 'bailian' : 'local');
+
+    setShots((prev) =>
+      prev.map((s) =>
+        s.uid === uid ? { ...s, videoStatus: 'queued', videoProvider: activeProvider, videoError: '' } : s
+      )
+    );
 
     try {
       const r = await fetch('/api/generate-video', {
@@ -1297,7 +1299,16 @@ export default function App() {
             );
             setTimeout(() => saveProjectNow(), 50);
             refreshHealth();
-            pushToast(ff ? '图生视频完成 (MiniMax H3)' : '动态视频生成完成 (MiniMax H3)', 'success');
+            pushToast(
+              activeProvider === 'bailian'
+                ? ff
+                  ? '云端图生视频完成 (万相)'
+                  : '云端视频生成完成 (万相)'
+                : ff
+                ? '图生视频完成 (MiniMax H3)'
+                : '动态视频生成完成 (MiniMax H3)',
+              'success'
+            );
           } else if (sj.status === 'failed' || sj.status === 'interrupted') {
             clearInterval(timer);
             setShots((prev) =>
