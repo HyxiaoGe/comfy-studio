@@ -269,8 +269,9 @@ def generate_storyboard(
         dlg_rules = (
             "【角色英文原声对白 + 中文字幕模式要求】\n"
             "1. 本片不使用画外音解说，全部采用剧中人物开口说英文原声台词（贴合角色原本性格口癖，例如老白严谨冷幽默、小粉美式街头口语 Yo Mr. White 等）！\n"
-            "2. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的微表情反应，且 `Audio:` 中只写环境音效（勿写 no speech）；\n"
-            "3. 单镜 5 秒时长有限，切忌长篇大论！每镜英文台词控制在 6~15 个词以内，干脆利落有梗。\n"
+            "2. 凡是有角色开口说话的镜头，`prompt` 必须采用近中景或特写（`Medium waist-up two-shot` / `Medium close-up`），让说话角色正脸或 3/4 正脸清晰朝向镜头以展现口型同步，严禁在说话镜里写远景（`Wide shot`）或背影（`from behind`）！\n"
+            "3. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的闭嘴倾听微表情，且 `Audio:` 中只写纯物理环境音（严禁写 dialogue/speech 或 no speech）；\n"
+            "4. 单镜 5 秒时长有限，优先一镜一人说一句核心台词（6~12 个英文单词），最多两人极短促接话（合计不超过 14 个词），确保从容说完不断句。\n"
         )
     elif norm_dlg_mode == "dialogue_zh":
         dlg_field_spec = (
@@ -279,8 +280,8 @@ def generate_storyboard(
         )
         dlg_rules = (
             "【角色中文原声对白模式要求】\n"
-            "1. 本片采用角色亲自开口说中文对白，台词要符合角色性格与烟火气口语，每镜 8~20 字以内；\n"
-            "2. 有台词的镜头，在 `video_prompt` 中配合描写说话角色张嘴说话与手势，且 `Audio:` 中只写环境音效（勿写 no speech）。\n"
+            "1. 本片采用角色亲自开口说中文对白，台词要符合角色性格与烟火气口语，优先一镜一人说 8~18 字以内；\n"
+            "2. 凡是有台词的镜头，`prompt` 必须采用 `Medium waist-up shot` 或 `Medium close-up` 正脸/四分之三侧脸构图以便清晰展现口型，严禁远景或背影；`Audio:` 中只写纯物理环境音效。\n"
         )
     else:
         dlg_field_spec = (

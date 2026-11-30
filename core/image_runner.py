@@ -111,9 +111,10 @@ def build_image_workflow(
 
 def map_ref_character_tokens(text, ref_labels=None, target="kontext_multi"):
     """
-    将统一的 [Character 1] / 角色1 / <Picture 1> / 自定义角色名 映射为各模型原生参考语法：
+    将统一的 [Character 1] / 角色1 / <Picture 1> / <Subject 1> / 自定义角色名 映射为各模型原生参考语法：
     - kontext_single: "the person from the reference image"
     - kontext_multi:  "the person in Reference Image 1" / "Reference Image 2" ...
+    - h3_subject:     "<Subject 1>" / "<Subject 2>" ... (MiniMax H3 Ref2VA 官方主体标签)
     - h3_r2v:         "<Picture 1>" / "<Picture 2>" ...
     - bailian_r2v:    "character1" / "character2" ...
     - plain:          "the first character" / "the second character" ...
@@ -131,6 +132,8 @@ def map_ref_character_tokens(text, ref_labels=None, target="kontext_multi"):
             repl = "the person from the reference image"
         elif target == "kontext_multi":
             repl = f"the person in Reference Image {num}"
+        elif target == "h3_subject":
+            repl = f"<Subject {num}>"
         elif target == "h3_r2v":
             repl = f"<Picture {num}>"
         elif target == "bailian_r2v":
@@ -140,8 +143,8 @@ def map_ref_character_tokens(text, ref_labels=None, target="kontext_multi"):
             repl = f"the {ord_word} character"
 
         patterns = [
-            rf"\[\s*(?:Character|Role|Image|Picture)\s*{num}\s*\]",
-            rf"<\s*(?:Picture|Image|Character)\s*{num}\s*>",
+            rf"\[\s*(?:Character|Role|Image|Picture|Subject)\s*{num}\s*\]",
+            rf"<\s*(?:Picture|Image|Character|Subject)\s*{num}\s*>",
             rf"\b(?:Reference\s+Image|Character)\s*{num}\b",
             rf"(?:角色|人物|参考图)\s*{num}",
         ]
