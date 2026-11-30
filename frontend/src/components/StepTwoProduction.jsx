@@ -14,6 +14,7 @@ import {
   Sparkles,
   UserCheck,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { DEFAULT_TTS_VOICES } from '../data/presets';
 import SegmentedControl from './ui/SegmentedControl';
@@ -60,6 +61,7 @@ export default function StepTwoProduction({
   onBlockedNextStep,
   videoWorkflowLoaded = false,
   kontextReady = false,
+  h3Ref2vReady = false,
   refImages = [],
   imageEngine = 'sdxl',
   onImageEngineChange,
@@ -69,7 +71,10 @@ export default function StepTwoProduction({
   onVideoProviderChange,
   cloudVideoModel = 'wan2.6-i2v-flash',
   onCloudVideoModelChange,
+  cloudKeepAudio = false,
+  onCloudKeepAudioChange,
   onGenerateVideoSingle,
+  onGenerateRefVideoSingle,
   onGenerateCloudVideoSingle,
   onToggleUseVideo,
 }) {
@@ -98,11 +103,14 @@ export default function StepTwoProduction({
     isProducing ||
     (promptShots.length === 0 && narrShots.length === 0) ||
     (isVideoMode && videoProvider === 'local' && !videoWorkflowLoaded) ||
+    (isVideoMode && videoProvider === 'local_r2v' && (!h3Ref2vReady || refImages.length === 0)) ||
     (isVideoMode && videoProvider === 'bailian' && !cloudVideoConfigured);
 
   const defaultVerb = isVideoMode
     ? videoProvider === 'bailian'
       ? '云端视频'
+      : videoProvider === 'local_r2v'
+      ? '参考直出视频'
       : '动态视频'
     : '分镜图';
   let primaryLabel =
@@ -265,29 +273,53 @@ export default function StepTwoProduction({
                 onImageEngineChange?.(val);
               }}
               options={[
-                { value: 'sdxl', label: 'SDXL', icon: Cpu, title: '本地 SDXL 极速出图' },
+                { value: 'sdxl', label: 'SDXL', icon: Cpu, title: '本地 Juggernaut / SDXL 出图' },
                 {
                   value: 'kontext',
                   label: kontextReady ? `Kontext (${refImages.length}图)` : 'Kontext (未就绪)',
                   icon: UserCheck,
                   title: kontextReady
-                    ? '使用 FLUX.1 Kontext 锁定角色参考图跨场景出图'
+                    ? '使用 FLUX.1 Kontext 多角色独立潜空间锁脸出图'
                     : 'Windows 放好 FLUX.1 Kontext 权重后自动解锁',
                 },
               ]}
             />
           ) : null}
 
-          {isVideoMode && cloudVideoConfigured ? (
+          {isVideoMode && (cloudVideoConfigured || refImages.length > 0) ? (
             <div className="flex items-center gap-1.5 flex-wrap">
               <SegmentedControl
                 size="xs"
                 variant="subtle"
                 value={videoProvider}
-                onChange={(val) => onVideoProviderChange?.(val)}
+                onChange={(val) => {
+                  if (val === 'local_r2v' && !h3Ref2vReady) return;
+                  onVideoProviderChange?.(val);
+                }}
                 options={[
                   { value: 'local', label: '本地 H3 (免费)', icon: Cpu, title: 'Windows RTX 3060 免费本地生成' },
-                  { value: 'bailian', label: '百炼万相 (云端)', icon: Cloud, title: '阿里云百炼 API（按量计费，建议先用单镜试水）' },
+                  ...(refImages.length > 0
+                    ? [
+                        {
+                          value: 'local_r2v',
+                          label: h3Ref2vReady ? `H3 参考直出 (${refImages.length}图)` : 'H3 参考 (待载入)',
+                          icon: UserCheck,
+                          title: h3Ref2vReady
+                            ? '跳过静态首帧，直接将单人参考图喂给 MiniMax H3 Ref2VA 一步直出有声动态视频'
+                            : 'Windows 下载好 minimax_h3_ref2va_pruned_int8_convrot.safetensors 并按 R 刷新后自动解锁',
+                        },
+                      ]
+                    : []),
+                  ...(cloudVideoConfigured
+                    ? [
+                        {
+                          value: 'bailian',
+                          label: '百炼万相 (云端)',
+                          icon: Cloud,
+                          title: '阿里云百炼 API（无声 720P 仅 0.15元/秒）',
+                        },
+                      ]
+                    : []),
                 ]}
               />
               {videoProvider === 'bailian' && cloudVideoModels.length > 0 ? (
@@ -300,6 +332,35 @@ export default function StepTwoProduction({
                 />
               ) : null}
             </div>
+          ) : null}
+
+          {cloudVideoConfigured && (!isVideoMode || videoProvider === 'bailian') ? (
+            <button
+              type="button"
+              onClick={() => onCloudKeepAudioChange?.(!cloudKeepAudio)}
+              title={
+                cloudKeepAudio
+                  ? '当前开启万相原生音频（720P 约 0.30元/秒）。点击切换为无声模式可立省 50% 费用'
+                  : '当前为万相无声省钱模式（720P 仅 0.15元/秒，比有声省一半，推荐搭配上方 TTS 旁白）'
+              }
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                cloudKeepAudio
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+              }`}
+            >
+              {cloudKeepAudio ? (
+                <>
+                  <Volume2 className="w-3 h-3 text-amber-300" />
+                  <span>万相有声</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="w-3 h-3 text-emerald-300" />
+                  <span>万相无声·省50%</span>
+                </>
+              )}
+            </button>
           ) : null}
         </div>
 
@@ -379,7 +440,10 @@ export default function StepTwoProduction({
             batchRunning={batchRunning}
             ttsBusy={generatingTts || ttsBusyUid === shot.uid}
             videoWorkflowLoaded={videoWorkflowLoaded}
+            h3Ref2vReady={h3Ref2vReady}
+            refCount={refImages.length}
             cloudVideoConfigured={cloudVideoConfigured}
+            cloudKeepAudio={cloudKeepAudio}
             onChangePrompt={(val) => onChangePrompt(shot.uid, val)}
             onChangeVideoPrompt={(val) => onChangeVideoPrompt?.(shot.uid, val)}
             onChangeNarration={(val) => onChangeNarration(shot.uid, val)}
@@ -391,6 +455,7 @@ export default function StepTwoProduction({
             onDelete={() => onDelete(shot.uid)}
             onReroll={() => onReroll(shot.uid)}
             onGenerateVideo={(useFirstFrame) => onGenerateVideoSingle?.(shot.uid, useFirstFrame)}
+            onGenerateRefVideo={() => onGenerateRefVideoSingle?.(shot.uid)}
             onGenerateCloudVideo={(useFirstFrame) => onGenerateCloudVideoSingle?.(shot.uid, useFirstFrame)}
             onToggleUseVideo={(val) => onToggleUseVideo?.(shot.uid, val)}
             onGenerateTts={() => onGenerateTtsSingle(shot.uid)}

@@ -68,7 +68,11 @@ from core.tts_client import (  # noqa: E402
     get_tts_config,
     synthesize_speech,
 )
-from core.video_runner import build_video_prompt, build_video_workflow  # noqa: E402
+from core.video_runner import (  # noqa: E402
+    build_ref2v_workflow,
+    build_video_prompt,
+    build_video_workflow,
+)
 
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
@@ -76,6 +80,7 @@ COMFYUI = DEFAULT_SERVER
 WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "sdxl_image_api.json")
 KONTEXT_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "flux_kontext_api.json")
 VIDEO_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "minimax_h3_video.json")
+REF2V_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "minimax_h3_ref2v.json")
 BGM_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "ace_step_bgm_api.json")
 WEB_DIST_DIR = os.path.join(BASE_DIR, "web", "dist")
 WEB_INDEX_PATH = os.path.join(BASE_DIR, "web", "index.html")
@@ -261,26 +266,67 @@ def new_video_job(
     provider="local",
     cloud_model="wan2.6-i2v-flash",
     resolution="720P",
-    keep_audio=True,
+    keep_audio=None,
     ref_images=None,
 ):
     job_id = uuid.uuid4().hex[:12]
     w, h = _normalize_size(width, height)
+    raw_prov = (provider or "local").strip().lower()
+    if raw_prov == "bailian":
+        norm_provider = "bailian"
+    elif raw_prov in ("local_r2v", "r2v", "ref2v"):
+        norm_provider = "local_r2v"
+    else:
+        norm_provider = "local"
+
+    clean_refs = []
+    ref_labels = []
+    for idx, r in enumerate(ref_images or []):
+        if not isinstance(r, dict):
+            continue
+        fn = str(r.get("filename") or "").strip()
+        if not _safe_filename(fn):
+            continue
+        clean_refs.append(fn)
+        ref_labels.append(str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}")
+
+    norm_cmodel = (cloud_model or "wan2.6-i2v-flash").strip()
+    eff_keep_audio = (
+        (norm_provider != "bailian") if keep_audio is None else bool(keep_audio)
+    )
+
     norm_shots = []
     uids = []
     for idx, s in enumerate(shots):
-        ff = (s.get("first_frame_filename") or "").strip()
+        ff = "" if norm_provider == "local_r2v" else (s.get("first_frame_filename") or "").strip()
+        try:
+            dur = max(3.0, min(10.0, float(s.get("duration") or 5.0)))
+        except (TypeError, ValueError):
+            dur = 5.0
+
+        if norm_provider == "bailian":
+            if "r2v" in norm_cmodel or ("i2v" in norm_cmodel and not ff and clean_refs):
+                target_engine = "bailian_r2v"
+            elif ff:
+                target_engine = "bailian_i2v"
+            else:
+                target_engine = "bailian_t2v"
+        elif norm_provider == "local_r2v":
+            target_engine = "local_r2v"
+        else:
+            target_engine = "local_i2v" if ff else "local_t2v"
+
         p = build_video_prompt(
             base_prompt=s.get("prompt") or "",
             video_prompt=s.get("video_prompt") or "",
             motion=s.get("motion") or "",
             prefix=prefix,
             has_first_frame=bool(ff),
+            target_engine=target_engine,
+            ref_labels=ref_labels,
+            ref_count=len(clean_refs),
+            duration=dur,
         )
-        try:
-            dur = max(3.0, min(10.0, float(s.get("duration") or 5.0)))
-        except (TypeError, ValueError):
-            dur = 5.0
         uid = s.get("uid") if isinstance(s.get("uid"), str) else (
             shot_uids[idx] if shot_uids and idx < len(shot_uids) and isinstance(shot_uids[idx], str) else ""
         )
@@ -291,21 +337,16 @@ def new_video_job(
             "duration": dur,
             "first_frame_filename": ff,
         })
-    clean_refs = [
-        str(r.get("filename") or "").strip()
-        for r in (ref_images or [])
-        if isinstance(r, dict) and _safe_filename(str(r.get("filename") or "").strip())
-    ]
-    norm_provider = "bailian" if (provider or "").strip().lower() == "bailian" else "local"
     job = {
         "id": job_id,
         "project_id": project_id or "",
         "mode": "video",
         "provider": norm_provider,
-        "cloud_model": cloud_model or "wan2.6-i2v-flash",
+        "cloud_model": norm_cmodel,
         "resolution": resolution or "720P",
-        "keep_audio": bool(keep_audio),
+        "keep_audio": eff_keep_audio,
         "ref_filenames": clean_refs,
+        "ref_labels": ref_labels,
         "prompts": [s["prompt"] for s in norm_shots],
         "shot_uids": uids,
         "video_shots": norm_shots,
@@ -469,13 +510,34 @@ def run_job(job_id):
             {"prompt": p, "duration": 5.0, "first_frame_filename": ""}
             for p in (job.get("prompts") or [])
         ]
-        is_cloud = job.get("provider") == "bailian"
-        template = None if is_cloud else load_json(VIDEO_WORKFLOW_PATH)
+        prov = job.get("provider") or "local"
+        is_cloud = prov == "bailian"
+        is_local_r2v = prov == "local_r2v"
         ref_paths = [
             os.path.join(OUT_DIR, fn)
             for fn in (job.get("ref_filenames") or [])
             if _safe_filename(fn) and os.path.isfile(os.path.join(OUT_DIR, fn))
         ]
+        uploaded_r2v_refs = []
+        r2v_models = {}
+        if is_local_r2v:
+            if not ref_paths:
+                raise RuntimeError("本地 H3 参考生视频（Ref2VA）需要至少在 Step 1 上传 1 张角色参考图")
+            caps = _get_comfy_caps(force=True)
+            if not caps.get("h3_ref2v_ready"):
+                raise RuntimeError(
+                    "Windows ComfyUI 尚未检测到 MiniMax H3 Ref2VA 权重（minimax_h3_ref2va_pruned_int8_convrot.safetensors），"
+                    "请下载放入 ComfyUI\\models\\diffusion_models\\ 后按 R 刷新，或先使用「首帧图生视频 / 百炼万相」"
+                )
+            r2v_models = caps.get("h3_ref2v_models") or {}
+            for rp in ref_paths[:5]:
+                uploaded_r2v_refs.append(upload_image(COMFYUI, rp))
+            template = load_json(REF2V_WORKFLOW_PATH)
+        elif is_cloud:
+            template = None
+        else:
+            template = load_json(VIDEO_WORKFLOW_PATH)
+
         for i, vshot in enumerate(video_shots):
             with jobs_lock:
                 job["current_index"] = i + 1
@@ -498,15 +560,43 @@ def run_job(job_id):
                     model=job.get("cloud_model") or "wan2.6-i2v-flash",
                     first_frame_path=ff_local or None,
                     reference_paths=ref_paths,
+                    ref_labels=job.get("ref_labels") or [],
                     duration=vshot.get("duration") or 5,
                     width=job["width"],
                     height=job["height"],
                     resolution=job.get("resolution") or "720P",
-                    audio=job.get("keep_audio", True),
+                    audio=job.get("keep_audio", False),
                     seed=clip_seed,
                 )
                 saved = [cres["path"]]
                 gen_mode = cres.get("mode") or ("i2v" if ff_local else "t2v")
+            elif is_local_r2v:
+                wf = build_ref2v_workflow(
+                    template,
+                    prompt=vshot.get("prompt") or "",
+                    ref_image_names=uploaded_r2v_refs,
+                    seed=clip_seed,
+                    duration=vshot.get("duration") or 5.0,
+                    width=job["width"],
+                    height=job["height"],
+                    filename_prefix=f"video/{clip_id}",
+                    unet_name=r2v_models.get("unet"),
+                    lora_name=r2v_models.get("lora"),
+                    clip_name=r2v_models.get("clip"),
+                    video_vae_name=r2v_models.get("video_vae"),
+                    audio_vae_name=r2v_models.get("audio_vae"),
+                )
+                prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
+                entry = wait_history(COMFYUI, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
+                saved = download_outputs(
+                    COMFYUI,
+                    entry,
+                    VIDEO_DIR,
+                    clip_id,
+                    media_keys=("videos", "gifs", "images"),
+                    overwrite=True,
+                )
+                gen_mode = "r2v"
             else:
                 first_frame_name = upload_image(COMFYUI, ff_local) if ff_local else None
                 wf = build_video_workflow(
@@ -545,10 +635,10 @@ def run_job(job_id):
                         "duration": round(info["duration"] or float(vshot.get("duration") or 5.0), 2),
                         "has_audio": bool(info["has_audio"]),
                         "mode": gen_mode,
-                        "provider": "bailian" if is_cloud else "local",
+                        "provider": prov,
                         "seed": clip_seed,
-                        "width": job["width"],
-                        "height": job["height"],
+                        "width": info.get("width") or job["width"],
+                        "height": info.get("height") or job["height"],
                     }
                     job["items"].append(latest_item)
                 job["done"] = i + 1
@@ -585,17 +675,18 @@ def run_job(job_id):
         and os.path.isfile(KONTEXT_WORKFLOW_PATH)
     )
     uploaded_ref_names = []
-    kontext_caps = None
+    uploaded_ref_labels = []
+    caps_snapshot = _get_comfy_caps(force=use_kontext)
     if use_kontext:
-        kontext_caps = _get_comfy_caps(force=True)
-        if not kontext_caps.get("kontext_ready"):
+        if not caps_snapshot.get("kontext_ready"):
             raise RuntimeError(
                 "Windows ComfyUI 尚未检测到 FLUX.1 Kontext 模型文件，请先放好权重并重启 ComfyUI，或改用 SDXL 模式"
             )
-        for r in job.get("ref_images") or []:
+        for idx, r in enumerate(job.get("ref_images") or []):
             r_path = os.path.join(OUT_DIR, r["filename"])
             if os.path.isfile(r_path):
                 uploaded_ref_names.append(upload_image(COMFYUI, r_path))
+                uploaded_ref_labels.append(str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}")
         if not uploaded_ref_names:
             use_kontext = False
 
@@ -607,6 +698,8 @@ def run_job(job_id):
         (pos_id, _pos_node), neg = pick_prompt_nodes(template)
         neg_id = neg[0] if neg is not None else None
 
+    preferred_ckpt = (caps_snapshot or {}).get("preferred_sdxl_ckpt") or None
+
     for i, prompt in enumerate(job["prompts"]):
         with jobs_lock:
             job["current_index"] = i + 1
@@ -614,7 +707,7 @@ def run_job(job_id):
 
         image_id = "%s_%02d" % (job_id, i + 1)
         if use_kontext:
-            km = (kontext_caps or {}).get("kontext_models") or {}
+            km = (caps_snapshot or {}).get("kontext_models") or {}
             wf = build_kontext_workflow(
                 template,
                 prompt=prompt,
@@ -622,11 +715,13 @@ def run_job(job_id):
                 width=job["width"],
                 height=job["height"],
                 ref_image_names=uploaded_ref_names,
+                ref_labels=uploaded_ref_labels,
                 filename_prefix=image_id,
                 unet_name=km.get("unet"),
                 clip_l_name=km.get("clip_l"),
                 t5_name=km.get("t5"),
                 vae_name=km.get("vae"),
+                turbo_lora_name=km.get("turbo_lora"),
             )
         else:
             image = {"id": image_id, "prompt": prompt}
@@ -639,6 +734,7 @@ def run_job(job_id):
                 job["negative_prompt"],
                 width=job["width"],
                 height=job["height"],
+                ckpt_name=preferred_ckpt,
             )
         prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
         entry = wait_history(COMFYUI, prompt_id, DEFAULT_TIMEOUT)
@@ -803,7 +899,10 @@ def health():
     comfy_ok = check_comfyui_health(COMFYUI)
     caps = _get_comfy_caps() if comfy_ok else {
         "kontext_ready": False,
-        "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": ""},
+        "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": "", "turbo_lora": ""},
+        "h3_ref2v_ready": False,
+        "h3_ref2v_models": {"unet": "", "lora": "", "clip": "", "video_vae": "", "audio_vae": ""},
+        "preferred_sdxl_ckpt": "",
         "checkpoints": [],
         "loras": [],
     }
@@ -812,6 +911,10 @@ def health():
         "kontext_workflow_loaded": os.path.exists(KONTEXT_WORKFLOW_PATH),
         "kontext_ready": caps["kontext_ready"],
         "kontext_models": caps["kontext_models"],
+        "h3_ref2v_workflow_loaded": os.path.exists(REF2V_WORKFLOW_PATH),
+        "h3_ref2v_ready": caps.get("h3_ref2v_ready", False),
+        "h3_ref2v_models": caps.get("h3_ref2v_models", {}),
+        "preferred_sdxl_ckpt": caps.get("preferred_sdxl_ckpt", ""),
         "checkpoints": caps["checkpoints"],
         "loras": caps["loras"],
         "video_workflow_loaded": os.path.exists(VIDEO_WORKFLOW_PATH),
@@ -1161,6 +1264,7 @@ class Handler(BaseHTTPRequestHandler):
             target_duration = raw_dur
         raw_mode = (data.get("mode") or "storyboard").strip().lower()
         mode = "video" if raw_mode == "video" else "storyboard"
+        ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
         try:
             res = generate_storyboard(
                 idea=idea,
@@ -1169,6 +1273,7 @@ class Handler(BaseHTTPRequestHandler):
                 visual_style=data.get("visual_style") or "",
                 narration_style=data.get("narration_style") or "绘本故事",
                 mode=mode,
+                ref_images=ref_images,
             )
             self._json(res)
         except Exception as e:  # noqa: BLE001
@@ -1321,9 +1426,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": err}, 400)
             return
         provider = (data.get("provider") or "local").strip().lower()
+        ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
         if provider == "bailian":
             if not get_cloud_video_config()["configured"]:
                 self._json({"error": "未配置 DASHSCOPE_API_KEY，无法调用百炼云端视频接口"}, 400)
+                return
+        elif provider in ("local_r2v", "r2v", "ref2v"):
+            provider = "local_r2v"
+            if not os.path.isfile(REF2V_WORKFLOW_PATH):
+                self._json({"error": "服务端缺少 MiniMax H3 Ref2VA 视频工作流模板"}, 500)
+                return
+            if not ref_images:
+                self._json({"error": "H3 参考直出视频请先在 Step 1 上传至少 1 张单人角色参考图"}, 400)
                 return
         elif not os.path.isfile(VIDEO_WORKFLOW_PATH):
             self._json({"error": "服务端缺少 MiniMax H3 视频工作流模板"}, 500)
@@ -1346,7 +1460,7 @@ class Handler(BaseHTTPRequestHandler):
             prompt = (item.get("prompt") or "").strip()
             video_prompt = (item.get("video_prompt") or "").strip()
             motion = (item.get("motion") or "").strip()
-            ff = (item.get("first_frame_filename") or "").strip()
+            ff = "" if provider == "local_r2v" else (item.get("first_frame_filename") or "").strip()
             if not prompt and not video_prompt and not ff:
                 self._json({"error": f"第 {idx + 1} 个分镜缺少提示词或参考首帧图"}, 400)
                 return
@@ -1372,7 +1486,7 @@ class Handler(BaseHTTPRequestHandler):
         prefix = data.get("prefix") if isinstance(data.get("prefix"), str) else ""
         project_id = data.get("project_id") if isinstance(data.get("project_id"), str) else ""
         raw_uids = data.get("shot_uids") if isinstance(data.get("shot_uids"), list) else []
-        ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
+        default_audio = provider != "bailian"
         job = new_video_job(
             cleaned_shots,
             seed=seed,
@@ -1384,7 +1498,7 @@ class Handler(BaseHTTPRequestHandler):
             provider=provider,
             cloud_model=data.get("cloud_model") or "wan2.6-i2v-flash",
             resolution=data.get("resolution") or "720P",
-            keep_audio=bool(data.get("keep_audio", True)),
+            keep_audio=bool(data.get("keep_audio", default_audio)),
             ref_images=ref_images,
         )
         self._json({"job_id": job["id"]}, 202)

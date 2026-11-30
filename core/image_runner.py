@@ -68,7 +68,15 @@ def pick_prompt_nodes(workflow, pinned_pos=None, pinned_neg=None):
 
 
 def build_image_workflow(
-    template, image, pos_id, neg_id, seed, negative_prompt, width=None, height=None
+    template,
+    image,
+    pos_id,
+    neg_id,
+    seed,
+    negative_prompt,
+    width=None,
+    height=None,
+    ckpt_name=None,
 ):
     wf = copy.deepcopy(template)
     node = wf[pos_id]
@@ -79,7 +87,10 @@ def build_image_workflow(
     for n in wf.values():
         if not isinstance(n, dict):
             continue
+        cls = n.get("class_type") or ""
         inputs = n.get("inputs") or {}
+        if ckpt_name and cls == "CheckpointLoaderSimple" and "ckpt_name" in inputs:
+            inputs["ckpt_name"] = ckpt_name
         if isinstance(inputs.get("seed"), int):
             inputs["seed"] = seed
         if isinstance(inputs.get("noise_seed"), int):
@@ -89,13 +100,116 @@ def build_image_workflow(
         if (
             width
             and height
-            and "Latent" in (n.get("class_type") or "")
+            and "Latent" in cls
             and isinstance(inputs.get("width"), int)
             and isinstance(inputs.get("height"), int)
         ):
             inputs["width"] = int(width)
             inputs["height"] = int(height)
     return wf
+
+
+def map_ref_character_tokens(text, ref_labels=None, target="kontext_multi"):
+    """
+    将统一的 [Character 1] / 角色1 / <Picture 1> / 自定义角色名 映射为各模型原生参考语法：
+    - kontext_single: "the person from the reference image"
+    - kontext_multi:  "the person in Reference Image 1" / "Reference Image 2" ...
+    - h3_r2v:         "<Picture 1>" / "<Picture 2>" ...
+    - bailian_r2v:    "character1" / "character2" ...
+    - plain:          "the first character" / "the second character" ...
+    """
+    out = (text or "").strip()
+    if not out:
+        return ""
+    ordinals = ["first", "second", "third", "fourth", "fifth"]
+    labels = [str(x or "").strip() for x in (ref_labels or [])]
+    max_slots = max(len(labels), 3)
+
+    for idx in range(max_slots):
+        num = idx + 1
+        if target == "kontext_single":
+            repl = "the person from the reference image"
+        elif target == "kontext_multi":
+            repl = f"the person in Reference Image {num}"
+        elif target == "h3_r2v":
+            repl = f"<Picture {num}>"
+        elif target == "bailian_r2v":
+            repl = f"character{num}"
+        else:
+            ord_word = ordinals[idx] if idx < len(ordinals) else f"#{num}"
+            repl = f"the {ord_word} character"
+
+        patterns = [
+            rf"\[\s*(?:Character|Role|Image|Picture)\s*{num}\s*\]",
+            rf"<\s*(?:Picture|Image|Character)\s*{num}\s*>",
+            rf"\b(?:Reference\s+Image|Character)\s*{num}\b",
+            rf"(?:角色|人物|参考图)\s*{num}",
+        ]
+        custom_name = labels[idx] if idx < len(labels) else ""
+        if custom_name and not re.match(r"^(?:角色|人物|参考图|role|char|character)\s*\d+$", custom_name, re.I):
+            escaped = re.escape(custom_name)
+            if re.search(r"[\u4e00-\u9fff]", custom_name):
+                patterns.append(escaped)
+            else:
+                patterns.append(rf"\b{escaped}\b")
+
+        for pat in patterns:
+            out = re.sub(pat, repl, out, flags=re.I)
+
+    out = re.sub(r"\s+,", ",", out)
+    out = re.sub(r"\s{2,}", " ", out).strip()
+    return out
+
+
+def _sanitize_kontext_scene_prompt(raw_prompt, ref_count=1, ref_labels=None):
+    """清理干扰参考图外貌/姿态的旧词，并采用 Change-First + Identity-Lock 结构构造 Kontext 编辑指令。"""
+    clean = (raw_prompt or "").strip().rstrip(" ,.")
+    if not clean:
+        return "Keep the exact same person or people from the reference image unchanged in natural daylight."
+
+    # 去掉 SDXL 文生图遗留的通用穿搭词与“双手插兜并排罚站”词，避免锁死肢体或覆盖参考图服饰
+    clean = re.sub(
+        r"\b(?:wearing|in)\s+(?:an?\s+)?(?:oversized\s+)?hoodie\b",
+        "",
+        clean,
+        flags=re.I,
+    )
+    clean = re.sub(
+        r"\bwith\s+(?:both\s+)?(?:their\s+|his\s+|her\s+)?hands?\s+in\s+(?:their\s+|his\s+|her\s+)?pockets?\b",
+        "with natural relaxed hand gestures",
+        clean,
+        flags=re.I,
+    )
+    clean = re.sub(
+        r"\bfrom\s+the\s+reference\s+images?\b",
+        "",
+        clean,
+        flags=re.I,
+    )
+    target_mode = "kontext_multi" if ref_count > 1 else "kontext_single"
+    clean = map_ref_character_tokens(clean, ref_labels=ref_labels, target=target_mode)
+    clean = re.sub(r"\s+,", ",", clean)
+    clean = re.sub(r",\s*,+", ", ", clean)
+    clean = re.sub(r"\s{2,}", " ", clean).strip(" ,.")
+
+    # 若用户自己已经写了完整的 Edit / Place 指令头则只补尾部身份锚定
+    has_edit_verb = bool(re.match(r"^(?:edit|place|put|transform|recreate)\b", clean, re.I))
+    action_lead = clean if has_edit_verb else f"Place the reference character(s) into a new live-action scene with natural dynamic body language and expressive faces: {clean}"
+
+    if ref_count > 1:
+        lock_tail = (
+            "Strictly preserve each character's distinct facial identity, ethnicity, age, eye color, hairstyle, "
+            "facial hair/glasses, and exact outfit from their corresponding Reference Image (Reference Image 1, "
+            "Reference Image 2, etc.) without blending or swapping features between characters or other people in the scene. "
+            "Adapt their head angles, natural hand gestures, and facial expressions organically to the action, with consistent scene lighting on all faces."
+        )
+    else:
+        lock_tail = (
+            "Strictly preserve the exact facial identity, ethnicity, age, eye color, hairstyle, glasses/facial hair, "
+            "and outfit of each person from the reference image without blending their features with background passersby or vendors, "
+            "while naturally changing their body orientation, active hand gestures, and facial expressions to match the action."
+        )
+    return f"{action_lead}. {lock_tail}"
 
 
 def build_kontext_workflow(
@@ -105,41 +219,30 @@ def build_kontext_workflow(
     width=1344,
     height=768,
     ref_image_names=None,
+    ref_labels=None,
     filename_prefix="kontext",
     unet_name=None,
     clip_l_name=None,
     t5_name=None,
     vae_name=None,
-    guidance=2.5,
+    turbo_lora_name=None,
+    guidance=2.4,
     steps=20,
 ):
-    """基于 FLUX.1 Kontext API 模板构造角色参考跨场景工作流（支持 1~3 张参考图自动拼接）。"""
-    refs = [r for r in (ref_image_names or []) if isinstance(r, str) and r.strip()]
+    """
+    基于 FLUX.1 Kontext API 模板构造多角色参考跨场景工作流：
+    每张参考图独立缩放与 VAE 编码，通过 ReferenceLatent 链式串联 +
+    FluxKontextMultiReferenceLatentMethod(index_timestep_zero) 隔离多角色特征，消除拼图变形与串脸。
+    """
+    refs = [r for r in (ref_image_names or []) if isinstance(r, str) and r.strip()][:3]
     if not refs:
         raise ValueError("FLUX.1 Kontext 需要至少 1 张参考图")
 
     wf = copy.deepcopy(template)
-    clean_prompt = (prompt or "").strip().rstrip(" ,.")
-    if clean_prompt and "reference image" not in clean_prompt.lower():
-        # 去掉文生图阶段自动猜测的通用卫衣描述，避免覆盖参考图角色的发型与服饰
-        clean_prompt = re.sub(
-            r"\b(?:wearing|in)\s+(?:an?\s+)?(?:oversized\s+)?hoodie\b",
-            "",
-            clean_prompt,
-            flags=re.I,
-        )
-        clean_prompt = re.sub(r"\s+,", ",", clean_prompt)
-        clean_prompt = re.sub(r"\s{2,}", " ", clean_prompt).strip(" ,.")
-        kontext_prompt = (
-            "Edit the reference image to place the exact same subject or people into a new scene while preserving "
-            "their exact facial identity, ethnicities, facial features, hairstyles, accessories, "
-            "and outfits from the reference image, while naturally adapting their poses and facial expressions to fit the scene: "
-            f"{clean_prompt}. Maintain sharp facial likeness and clear natural daylight on faces."
-        )
-    else:
-        kontext_prompt = clean_prompt or (
-            "Keep the exact same person or people from the reference image unchanged."
-        )
+    kontext_prompt = _sanitize_kontext_scene_prompt(
+        prompt, ref_count=len(refs), ref_labels=ref_labels
+    )
+
     try:
         w = max(512, min(2048, int(width or 1344)))
         h = max(512, min(2048, int(height or 768)))
@@ -153,6 +256,8 @@ def build_kontext_workflow(
     except (TypeError, ValueError):
         seed_val = 42
 
+    eff_steps = 8 if turbo_lora_name else int(steps)
+
     if "1" in wf and unet_name:
         wf["1"]["inputs"]["unet_name"] = unet_name
     if "2" in wf:
@@ -163,6 +268,19 @@ def build_kontext_workflow(
     if "3" in wf and vae_name:
         wf["3"]["inputs"]["vae_name"] = vae_name
 
+    model_out = ["1", 0]
+    if turbo_lora_name:
+        wf["kontext_turbo_lora"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": ["1", 0],
+                "lora_name": turbo_lora_name,
+                "strength_model": 1.0,
+            },
+            "_meta": {"title": "Kontext Turbo 加速 LoRA"},
+        }
+        model_out = ["kontext_turbo_lora", 0]
+
     if "4" in wf:
         if wf["4"].get("class_type") == "CLIPTextEncode":
             wf["4"]["inputs"]["text"] = kontext_prompt
@@ -170,43 +288,63 @@ def build_kontext_workflow(
             wf["4"]["inputs"]["clip_l"] = kontext_prompt
             wf["4"]["inputs"]["t5xxl"] = kontext_prompt
             wf["4"]["inputs"]["guidance"] = float(guidance)
+
+    # 第 1 张参考图走节点 10 -> 11 -> 12 -> 5；第 2~3 张各自独立缩放编码并链式串联 ReferenceLatent
+    wf["10"]["inputs"]["image"] = refs[0]
+    wf["11"]["inputs"]["image"] = ["10", 0]
+    prev_cond = ["5", 0]
+
+    for idx, ref_name in enumerate(refs[1:3], start=2):
+        load_id = f"ref_load_{idx}"
+        scale_id = f"ref_scale_{idx}"
+        vae_id = f"ref_vae_{idx}"
+        lat_id = f"ref_latent_{idx}"
+        wf[load_id] = {
+            "class_type": "LoadImage",
+            "inputs": {"image": ref_name},
+            "_meta": {"title": f"加载参考图{idx}"},
+        }
+        wf[scale_id] = {
+            "class_type": "FluxKontextImageScale",
+            "inputs": {"image": [load_id, 0]},
+            "_meta": {"title": f"Kontext 规范缩放{idx}"},
+        }
+        wf[vae_id] = {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": [scale_id, 0], "vae": ["3", 0]},
+            "_meta": {"title": f"VAE编码参考图{idx}"},
+        }
+        wf[lat_id] = {
+            "class_type": "ReferenceLatent",
+            "inputs": {"conditioning": prev_cond, "latent": [vae_id, 0]},
+            "_meta": {"title": f"注入角色参考潜空间{idx}"},
+        }
+        prev_cond = [lat_id, 0]
+
+    if len(refs) > 1:
+        wf["ref_method"] = {
+            "class_type": "FluxKontextMultiReferenceLatentMethod",
+            "inputs": {
+                "conditioning": prev_cond,
+                "reference_latents_method": "index_timestep_zero",
+            },
+            "_meta": {"title": "多角色参考潜变量隔离"},
+        }
+        prev_cond = ["ref_method", 0]
+
     if "6" in wf:
+        wf["6"]["inputs"]["conditioning"] = prev_cond
         wf["6"]["inputs"]["guidance"] = float(guidance)
     if "8" in wf:
         wf["8"]["inputs"]["width"] = w
         wf["8"]["inputs"]["height"] = h
     if "9" in wf:
+        wf["9"]["inputs"]["model"] = model_out
         wf["9"]["inputs"]["seed"] = seed_val
-        wf["9"]["inputs"]["steps"] = int(steps)
+        wf["9"]["inputs"]["steps"] = eff_steps
     if "16" in wf:
         wf["16"]["inputs"]["filename_prefix"] = filename_prefix
 
-    # 第 1 张参考图放进节点 10；若有多张，用 ImageStitch 横向拼成一张组合参考再缩放编码
-    wf["10"]["inputs"]["image"] = refs[0]
-    prev_out = ["10", 0]
-    for idx, ref_name in enumerate(refs[1:3], start=1):
-        load_id = f"ref_load_{idx + 1}"
-        stitch_id = f"ref_stitch_{idx + 1}"
-        wf[load_id] = {
-            "class_type": "LoadImage",
-            "inputs": {"image": ref_name},
-            "_meta": {"title": f"加载参考图{idx + 1}"},
-        }
-        wf[stitch_id] = {
-            "class_type": "ImageStitch",
-            "inputs": {
-                "image1": prev_out,
-                "image2": [load_id, 0],
-                "direction": "right",
-                "match_image_size": True,
-                "spacing_width": 0,
-                "spacing_color": "white",
-            },
-            "_meta": {"title": f"拼接参考图{idx + 1}"},
-        }
-        prev_out = [stitch_id, 0]
-
-    wf["11"]["inputs"]["image"] = prev_out
     return wf
 
 

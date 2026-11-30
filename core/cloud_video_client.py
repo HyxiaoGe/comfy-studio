@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 
+from core.image_runner import map_ref_character_tokens
+
 DASHSCOPE_VIDEO_ENDPOINT = (
     "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis"
 )
@@ -138,11 +140,12 @@ def generate_cloud_video(
     model="wan2.6-i2v-flash",
     first_frame_path=None,
     reference_paths=None,
+    ref_labels=None,
     duration=5,
     width=1344,
     height=768,
     resolution="720P",
-    audio=True,
+    audio=False,
     seed=None,
     timeout=600,
     poll_interval=4,
@@ -169,6 +172,15 @@ def generate_cloud_video(
     elif "r2v" in chosen and not refs:
         chosen = "wan2.6-i2v-flash" if has_first else "wan2.6-t2v"
 
+    if "r2v" in chosen:
+        clean_prompt = map_ref_character_tokens(
+            clean_prompt, ref_labels=ref_labels, target="bailian_r2v"
+        )
+        if len(refs) >= 2 and "character1" not in clean_prompt.lower() and "character2" not in clean_prompt.lower():
+            clean_prompt = f"character1 on the left and character2 beside them: {clean_prompt}"
+        elif len(refs) == 1 and "character1" not in clean_prompt.lower():
+            clean_prompt = f"character1: {clean_prompt}"
+
     res_norm = "1080P" if str(resolution or "").strip().upper() == "1080P" else "720P"
     try:
         dur_num = float(duration or 5)
@@ -190,7 +202,7 @@ def generate_cloud_video(
         params_obj["resolution"] = res_norm
         run_mode = "i2v"
     elif "r2v" in chosen:
-        input_obj["reference_urls"] = [file_to_data_uri(p) for p in refs[:3]]
+        input_obj["reference_urls"] = [file_to_data_uri(p) for p in refs[:5]]
         params_obj["size"] = _aspect_size(width, height, res_norm)
         run_mode = "r2v"
     else:

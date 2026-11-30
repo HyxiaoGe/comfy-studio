@@ -4,13 +4,13 @@ export const ACTIVE_BATCH_KEY = 'comfy_studio_active_batch_v1';
 export const CREATION_MODES = [
   {
     value: 'storyboard',
-    label: '图文分镜 (SDXL)',
-    title: 'SDXL 快速绘本生图 + FFmpeg 运镜合成（支持单镜转 AI 视频）',
+    label: '分镜出片 (首帧+动态)',
+    title: 'Kontext 锁角色 / SDXL 生首帧 + 本地 H3 或万相图生视频',
   },
   {
     value: 'video',
-    label: '音画短片 (H3)',
-    title: 'MiniMax H3 直出 5s 动态视频与原生环境音',
+    label: '音画直出 (H3 / R2V)',
+    title: '跳过静态首帧，直接用 H3 / Ref2VA 或万相直出动态视频',
   },
 ];
 
@@ -148,10 +148,11 @@ export const NARRATION_STYLES = [
 ];
 
 export const TRANSITION_OPTIONS = [
-  { value: 'fade', label: '淡入淡出', badge: 'Fade' },
+  { value: 'fastfade', label: '电影快切 (0.18s)', badge: '推荐' },
+  { value: 'none', label: '直接硬切', badge: 'Cut' },
+  { value: 'fade', label: '柔和淡入 (0.5s)', badge: 'Fade' },
   { value: 'dissolve', label: '交叉溶解', badge: 'Dissolve' },
   { value: 'wipeleft', label: '平滑擦除', badge: 'Wipe' },
-  { value: 'none', label: '直接硬切', badge: 'Cut' },
 ];
 
 export const DEFAULT_TTS_VOICES = [

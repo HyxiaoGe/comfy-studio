@@ -20,6 +20,7 @@ import {
   Square,
   Trash2,
   Upload,
+  UserCheck,
   Video,
   ZoomIn,
   ZoomOut,
@@ -57,7 +58,10 @@ export default function ShotCard({
   batchRunning,
   ttsBusy,
   videoWorkflowLoaded = false,
+  h3Ref2vReady = false,
+  refCount = 0,
   cloudVideoConfigured = false,
+  cloudKeepAudio = false,
   onChangePrompt,
   onChangeVideoPrompt,
   onChangeNarration,
@@ -69,6 +73,7 @@ export default function ShotCard({
   onDelete,
   onReroll,
   onGenerateVideo,
+  onGenerateRefVideo,
   onGenerateCloudVideo,
   onToggleUseVideo,
   onGenerateTts,
@@ -322,7 +327,11 @@ export default function ShotCard({
             />
             <div className="absolute top-2 left-2 flex items-center gap-1 pointer-events-none">
               <span className="rounded-md bg-indigo-950/85 border border-indigo-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
-                {shot.videoMode === 'i2v' ? '图生视频' : 'H3 视频'}
+                {shot.videoMode === 'r2v'
+                  ? '参考直出'
+                  : shot.videoMode === 'i2v'
+                  ? '图生视频'
+                  : 'AI 视频'}
               </span>
               {shot.videoHasAudio ? (
                 <span className="rounded-md bg-cyan-950/85 border border-cyan-500/35 px-1.5 py-0.5 text-[10px] text-cyan-200">
@@ -653,6 +662,19 @@ export default function ShotCard({
               </button>
             ) : null}
 
+            {refCount > 0 && h3Ref2vReady ? (
+              <button
+                type="button"
+                onClick={() => onGenerateRefVideo?.()}
+                disabled={isBusy}
+                title="跳过静态首帧姿势限制，直接将 Step 1 单人角色参考图喂给本地 MiniMax H3 Ref2VA（免费）生成有声视频"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/30 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors cursor-pointer"
+              >
+                <UserCheck className={`w-3.5 h-3.5 text-emerald-300 ${vidBusy ? 'animate-pulse' : ''}`} />
+                <span>H3 参考直出</span>
+              </button>
+            ) : null}
+
             {videoWorkflowLoaded ? (
               <button
                 type="button"
@@ -660,7 +682,7 @@ export default function ShotCard({
                 disabled={isBusy}
                 title={
                   hasImage
-                    ? '以当前分镜图为首帧，使用本地 MiniMax H3（免费）生成 5s 动态视频'
+                    ? '以当前分镜图为首帧，使用本地 MiniMax H3（免费）生成动态视频'
                     : '使用本地 MiniMax H3（免费）文生视频'
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/45 bg-indigo-500/15 hover:bg-indigo-500/30 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-indigo-200 transition-colors cursor-pointer"
@@ -670,7 +692,7 @@ export default function ShotCard({
                   {hasVideo
                     ? '本地重拍 (H3)'
                     : hasImage
-                    ? '首帧图生视频 (本地)'
+                    ? '首帧图生 (H3)'
                     : '本地生视频 (H3)'}
                 </span>
               </button>
@@ -683,8 +705,8 @@ export default function ShotCard({
                 disabled={isBusy}
                 title={
                   hasImage
-                    ? '使用阿里云百炼万相（wan2.6-i2v-flash）单镜图生视频试水（按量计费）'
-                    : '使用阿里云百炼万相单镜文生视频试水（按量计费）'
+                    ? `使用阿里云百炼万相单镜图生视频（当前：${cloudKeepAudio ? '有声 0.30元/秒' : '无声省钱 0.15元/秒'}）`
+                    : `使用阿里云百炼万相单镜参考/文生视频（当前：${cloudKeepAudio ? '有声 0.30元/秒' : '无声省钱 0.15元/秒'}）`
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/30 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-medium text-sky-200 transition-colors cursor-pointer"
               >

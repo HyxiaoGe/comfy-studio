@@ -231,7 +231,7 @@ export default function StepThreeCompose({
                       )}
                       {usingVid ? (
                         <span className="absolute bottom-0.5 right-0.5 rounded bg-indigo-950/90 border border-indigo-400/40 px-1 text-[9px] font-semibold text-indigo-200">
-                          H3
+                          {shot.videoMode === 'r2v' ? 'R2V' : 'AI'}
                         </span>
                       ) : null}
                     </div>

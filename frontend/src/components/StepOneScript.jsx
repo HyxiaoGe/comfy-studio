@@ -198,6 +198,7 @@ export default function StepOneScript({
   onRenameRefImage,
   onRemoveRefImage,
   kontextReady = false,
+  h3Ref2vReady = false,
 }) {
   const refInputRef = useRef(null);
   const [chipName, setChipName] = useState('');
@@ -448,9 +449,13 @@ export default function StepOneScript({
           <PromptTagsField
             value={prefix}
             onChange={onPrefixChange}
-            label="公共画风 / 主角设定（英文）"
-            hint="自动拼到每镜前"
-            placeholder="点击填写统一画风 + 主角外貌英文描述（逗号分隔）…"
+            label={refImages.length > 0 ? '公共画风与镜头光影（英文）' : '公共画风 / 主角设定（英文）'}
+            hint={refImages.length > 0 ? '人物外貌由参考图锁定' : '自动拼到每镜前'}
+            placeholder={
+              refImages.length > 0
+                ? '仅填写纯视觉风格与光影质感（勿写人物发型/衣服，避免与参考图冲突）…'
+                : '点击填写统一画风 + 主角外貌英文描述（逗号分隔）…'
+            }
             tone="blue"
             minHeight={56}
           />
@@ -515,27 +520,43 @@ export default function StepOneScript({
           </div>
         </div>
 
-        {/* Character Reference Images (for Role Crossing / FLUX.1 Kontext) */}
+        {/* Character Reference Images (for Role Crossing / FLUX.1 Kontext & H3 Ref2VA) */}
         <div className="rounded-xl border border-slate-800/90 bg-[#0c121e]/80 p-3 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
               <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>固定角色参考图（可选）</span>
+              <span>固定角色参考图（单人独立图最佳）</span>
             </span>
-            <span
-              className={`text-[10px] px-1.5 py-0.5 rounded border ${
-                kontextReady
-                  ? 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
-                  : 'text-slate-400 border-slate-700 bg-slate-900'
-              }`}
-              title={
-                kontextReady
-                  ? 'Windows FLUX.1 Kontext 已就绪，可在 Step 2 开启锁角色出图'
-                  : 'Windows 放好 FLUX.1 Kontext 权重后自动解锁'
-              }
-            >
-              {kontextReady ? 'Kontext 就绪' : '待配 Kontext'}
-            </span>
+            <div className="flex items-center gap-1">
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                  kontextReady
+                    ? 'text-emerald-300 border-emerald-500/35 bg-emerald-500/10'
+                    : 'text-slate-400 border-slate-700 bg-slate-900'
+                }`}
+                title={
+                  kontextReady
+                    ? 'Windows FLUX.1 Kontext 多角色隔离链已就绪'
+                    : 'Windows 放好 FLUX.1 Kontext 权重后自动解锁'
+                }
+              >
+                {kontextReady ? 'Kontext 就绪' : '待配 Kontext'}
+              </span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                  h3Ref2vReady
+                    ? 'text-indigo-200 border-indigo-400/40 bg-indigo-500/15'
+                    : 'text-slate-500 border-slate-800 bg-slate-950'
+                }`}
+                title={
+                  h3Ref2vReady
+                    ? 'Windows MiniMax H3 Ref2VA 已就绪，支持跳过首帧直接多图参考生视频'
+                    : '将 minimax_h3_ref2va_pruned_int8_convrot.safetensors 放入 diffusion_models 后自动点亮'
+                }
+              >
+                {h3Ref2vReady ? 'H3 Ref2V 就绪' : 'Ref2V 待载入'}
+              </span>
+            </div>
           </div>
 
           <input
@@ -557,18 +578,21 @@ export default function StepOneScript({
                   key={ref.id || ref.filename || idx}
                   className="group relative rounded-lg border border-slate-700/80 bg-[#090d14] overflow-hidden flex flex-col"
                 >
-                  <div className="aspect-square overflow-hidden bg-black">
+                  <div className="relative aspect-square overflow-hidden bg-black">
                     <img
                       src={`/results/${encodeURIComponent(ref.filename)}`}
                       alt={ref.name || `角色${idx + 1}`}
                       className="w-full h-full object-cover"
                     />
+                    <span className="absolute top-1 left-1 rounded bg-slate-950/85 border border-emerald-500/35 px-1 py-0.2 text-[9px] font-mono text-emerald-300">
+                      #{idx + 1}
+                    </span>
                   </div>
                   <input
                     type="text"
                     value={ref.name || ''}
                     onChange={(e) => onRenameRefImage?.(ref.id || idx, e.target.value)}
-                    placeholder={`角色${idx + 1}`}
+                    placeholder={`角色${idx + 1}（如：老白）`}
                     className="w-full bg-[#0c121e] px-1.5 py-1 text-[10px] text-slate-200 text-center border-t border-slate-800 focus:outline-none focus:text-white"
                   />
                   <button
@@ -599,11 +623,11 @@ export default function StepOneScript({
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-700/80 hover:border-emerald-500/60 bg-[#090d14]/60 py-2 text-xs text-slate-400 hover:text-emerald-200 transition-colors cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5 text-emerald-400" />
-              <span>上传主角/场景参考图（最多 3 张）</span>
+              <span>上传单人角色参考图（最多 3 张）</span>
             </button>
           )}
           <p className="text-[10px] text-slate-500 leading-relaxed">
-            做“固定角色穿越到新场景”时上传主角剧照/三视图，Step 2 可一键用 Kontext 锁角色生成分镜图。
+            建议每人单独上传 1 张清晰半身照并改名（如「老白」「小粉」）。挂载后点击上方「AI 一键生成分镜」，AI 将自动按槽位编排动态姿势，不再用文字瞎编外貌。
           </p>
         </div>
 

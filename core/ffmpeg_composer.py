@@ -25,6 +25,7 @@ SUPPORTED_MOTIONS = {
 
 SUPPORTED_TRANSITIONS = {
     "fade",
+    "fastfade",
     "dissolve",
     "wipeleft",
     "none",
@@ -141,12 +142,12 @@ def _encode_args(use_nvenc):
 
 
 def probe_media_info(path):
-    """使用 ffprobe 检测媒体文件的时长及是否包含视频/音频流。"""
+    """使用 ffprobe 检测媒体文件的时长、分辨率及是否包含视频/音频流。"""
     if not path or not os.path.isfile(path):
-        return {"duration": 0.0, "has_video": False, "has_audio": False}
+        return {"duration": 0.0, "has_video": False, "has_audio": False, "width": 0, "height": 0}
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
-        return {"duration": 0.0, "has_video": True, "has_audio": False}
+        return {"duration": 0.0, "has_video": True, "has_audio": False, "width": 0, "height": 0}
     try:
         r = subprocess.run(
             [
@@ -154,7 +155,7 @@ def probe_media_info(path):
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration:stream=codec_type",
+                "format=duration:stream=codec_type,width,height",
                 "-of",
                 "json",
                 path,
@@ -164,7 +165,7 @@ def probe_media_info(path):
             timeout=10,
         )
         if r.returncode != 0:
-            return {"duration": 0.0, "has_video": True, "has_audio": False}
+            return {"duration": 0.0, "has_video": True, "has_audio": False, "width": 0, "height": 0}
         data = json.loads(r.stdout or "{}")
         dur_raw = (data.get("format") or {}).get("duration")
         try:
@@ -174,9 +175,15 @@ def probe_media_info(path):
         streams = data.get("streams") or []
         has_v = any(s.get("codec_type") == "video" for s in streams)
         has_a = any(s.get("codec_type") == "audio" for s in streams)
-        return {"duration": dur, "has_video": has_v, "has_audio": has_a}
+        vid_w = vid_h = 0
+        for s in streams:
+            if s.get("codec_type") == "video" and s.get("width") and s.get("height"):
+                vid_w = int(s["width"])
+                vid_h = int(s["height"])
+                break
+        return {"duration": dur, "has_video": has_v, "has_audio": has_a, "width": vid_w, "height": vid_h}
     except Exception:  # noqa: BLE001
-        return {"duration": 0.0, "has_video": True, "has_audio": False}
+        return {"duration": 0.0, "has_video": True, "has_audio": False, "width": 0, "height": 0}
 
 
 def render_shot_clip(image_path, out_clip_path, motion, width, height, duration, fps):
@@ -200,14 +207,25 @@ def render_shot_clip(image_path, out_clip_path, motion, width, height, duration,
     _run_ffmpeg(cmd)
 
 
-def render_video_shot_clip(video_path, out_clip_path, width, height, duration, fps, src_duration=0.0):
-    """将 AI 视频分镜片段统一缩放裁切为目标分辨率、帧率与时长（不足时尾帧定格补齐）。"""
+def render_video_shot_clip(
+    video_path,
+    out_clip_path,
+    width,
+    height,
+    duration,
+    fps,
+    src_duration=0.0,
+    src_width=0,
+):
+    """将 AI 视频分镜片段统一缩放裁切为目标分辨率（低清片源自动启用 lanczos + 轻量锐化）、帧率与时长。"""
     vf_parts = [
-        f"scale={width}:{height}:force_original_aspect_ratio=increase",
+        f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos",
         f"crop={width}:{height}",
         "setsar=1",
-        f"fps={fps}",
     ]
+    if 0 < src_width < int(width * 0.92):
+        vf_parts.append("unsharp=5:5:0.45:3:3:0.0")
+    vf_parts.append(f"fps={fps}")
     if src_duration > 0 and duration > src_duration + 0.05:
         pad_s = max(0.05, duration - src_duration)
         vf_parts.append(f"tpad=stop_mode=clone:stop_duration={pad_s:.3f}")
@@ -237,8 +255,8 @@ def _format_ass_time(sec):
 
 
 def _write_ass_subtitles(entries, ass_path, width, height):
-    font_size = max(22, min(52, int(round(height * 0.046))))
-    margin_v = max(24, int(round(height * 0.055)))
+    font_size = max(22, min(52, int(round(height * 0.045))))
+    margin_v = max(36, int(round(height * 0.078)))
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -434,7 +452,13 @@ def compose_storyboard_video(
     t_type = (transition_type or "fade").strip().lower()
     if t_type not in SUPPORTED_TRANSITIONS:
         t_type = "fade"
-    trans = 0.0 if t_type == "none" else max(0.0, min(1.5, float(transition if transition is not None else DEFAULT_TRANSITION)))
+    if t_type == "none":
+        trans = 0.0
+    elif t_type == "fastfade":
+        t_type = "fade"
+        trans = 0.18
+    else:
+        trans = max(0.0, min(1.5, float(transition if transition is not None else DEFAULT_TRANSITION)))
 
     if bgm_path and not os.path.isfile(bgm_path):
         raise FileNotFoundError("找不到背景音乐文件：%s" % bgm_path)
@@ -459,7 +483,11 @@ def compose_storyboard_video(
             dur = float(shot.get("duration") or (5.0 if use_video else DEFAULT_DURATION))
             dur = max(1.0, min(15.0, dur))
 
-            v_info = probe_media_info(vpath) if use_video else {"duration": 0.0, "has_audio": False}
+            v_info = (
+                probe_media_info(vpath)
+                if use_video
+                else {"duration": 0.0, "has_audio": False, "width": 0, "height": 0}
+            )
             if use_video and v_info["duration"] > 0:
                 dur = max(dur, min(15.0, v_info["duration"]))
 
@@ -480,7 +508,14 @@ def compose_storyboard_video(
                 if progress_cb:
                     progress_cb(idx, total_steps, f"正在处理第 {idx + 1}/{len(shots)} 镜 AI 视频片段")
                 render_video_shot_clip(
-                    vpath, clip_path, w, h, dur, fps, src_duration=v_info["duration"]
+                    vpath,
+                    clip_path,
+                    w,
+                    h,
+                    dur,
+                    fps,
+                    src_duration=v_info["duration"],
+                    src_width=v_info.get("width", 0),
                 )
             else:
                 motion = shot.get("motion") or "zoom_in"

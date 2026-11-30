@@ -110,8 +110,9 @@ export default function App() {
   const [keepVideoAudio, setKeepVideoAudio] = useState(true);
   const [refImages, setRefImages] = useState([]);
   const [imageEngine, setImageEngine] = useState('sdxl'); // sdxl | kontext
-  const [videoProvider, setVideoProvider] = useState('local'); // local | bailian
+  const [videoProvider, setVideoProvider] = useState('local'); // local | local_r2v | bailian
   const [cloudVideoModel, setCloudVideoModel] = useState('wan2.6-i2v-flash');
+  const [cloudKeepAudio, setCloudKeepAudio] = useState(false);
   const [audioFiles, setAudioFiles] = useState([]);
   const [bgmFilename, setBgmFilename] = useState('');
   const [bgmVolume, setBgmVolume] = useState(0.32);
@@ -149,6 +150,8 @@ export default function App() {
   const saveTimerRef = useRef(null);
   const initializedRef = useRef(false);
   const manualEngineRef = useRef(false);
+  const manualVideoProvRef = useRef(false);
+  const manualTransitionRef = useRef(false);
 
   const stateRef = useRef({});
   stateRef.current = {
@@ -318,6 +321,8 @@ export default function App() {
       setAspectValue(av);
     }
     manualEngineRef.current = false;
+    manualVideoProvRef.current = false;
+    manualTransitionRef.current = false;
     setRefImages(Array.isArray(proj.ref_images) ? proj.ref_images : []);
     const hydrated = (proj.shots || []).map((s, idx) => {
       const m = /^shot_(\d+)$/.exec(s.uid || '');
@@ -348,6 +353,8 @@ export default function App() {
       };
     });
     setShots(hydrated);
+    const hasVidClips = hydrated.some((s) => Boolean(s.videoFilename));
+    setTransitionType(hasVidClips || proj.mode === 'video' ? 'fastfade' : 'fade');
     setMode(proj.mode === 'video' ? 'video' : 'storyboard');
     setSaveState('saved');
   }, []);
@@ -371,6 +378,8 @@ export default function App() {
     setAiTargetDuration(clampedDuration);
     setAiShotCount(clampedShots);
     const targetMode = source === 'home' ? homeCreationMode : mode;
+    const activeRefs = source === 'home' ? [] : stateRef.current.refImages || [];
+    const activeStyle = source === 'home' ? homeVisualStyle : stateRef.current.prefix || '';
     setGeneratingStoryboard(true);
     try {
       const r = await fetch('/api/storyboard', {
@@ -380,9 +389,10 @@ export default function App() {
           idea: cleanIdea,
           shot_count: clampedShots,
           target_duration: storyPlanMode === 'duration' ? clampedDuration : 0,
-          visual_style: source === 'home' ? homeVisualStyle : '',
+          visual_style: activeStyle,
           narration_style: narrationStyle,
           mode: targetMode,
+          ref_images: activeRefs,
         }),
       });
       const data = await r.json();
@@ -390,15 +400,17 @@ export default function App() {
       const sb = data.storyboard || {};
       const nextShots = (sb.shots || []).map((s, idx) => ({
         ...buildShot(s.prompt || '', idx, s.narration || ''),
+        videoPrompt: s.video_prompt || s.videoPrompt || '',
         motion: s.motion || MOTION_CYCLE[idx % MOTION_CYCLE.length],
         duration: Number(s.duration) || (targetMode === 'video' ? 5 : 4),
       }));
       if (!nextShots.length) {
         throw new Error('AI 未返回有效分镜，请调整创意后再试');
       }
-      const nextRefs = source === 'home' ? [] : stateRef.current.refImages || [];
+      const nextRefs = activeRefs;
+      const keepPid = source === 'home' ? '' : stateRef.current.projectId || '';
       const nextState = {
-        projectId: '',
+        projectId: keepPid,
         title: sb.title || cleanIdea.slice(0, 18),
         mode: targetMode,
         prefix: sb.prefix || stateRef.current.prefix || STYLE_CHIPS[0].prefix,
@@ -410,7 +422,7 @@ export default function App() {
       };
       setMode(targetMode);
       setRefImages(nextRefs);
-      setProjectId(null);
+      if (!keepPid) setProjectId(null);
       setComposeState((prev) => ({ ...prev, visible: false, videoUrl: '' }));
       setTitle(nextState.title);
       setPrefix(nextState.prefix);
@@ -485,6 +497,30 @@ export default function App() {
       setImageEngine('sdxl');
     }
   }, [health?.kontext_ready, refImages, imageEngine]);
+
+  useEffect(() => {
+    if (
+      !manualVideoProvRef.current &&
+      mode === 'video' &&
+      refImages.length > 0 &&
+      health?.h3_ref2v_ready &&
+      videoProvider === 'local'
+    ) {
+      setVideoProvider('local_r2v');
+    } else if (
+      videoProvider === 'local_r2v' &&
+      (refImages.length === 0 || (health && !health.h3_ref2v_ready))
+    ) {
+      setVideoProvider('local');
+    }
+  }, [health, mode, refImages.length, videoProvider]);
+
+  useEffect(() => {
+    const anyVid = shots.some((s) => Boolean(s.videoFilename && (s.useVideo !== false || !s.filename)));
+    if (!manualTransitionRef.current && anyVid && transitionType === 'fade') {
+      setTransitionType('fastfade');
+    }
+  }, [shots, transitionType]);
 
   const resumeBatchPolling = useCallback(
     (jobId, submittedUids, jobType = 'image') => {
@@ -1035,7 +1071,12 @@ export default function App() {
     setGpuProgress({ text: '正在提交 H3 视频队列…', done: 0, total: activeShots.length, busy: true });
 
     try {
-      const activeProvider = videoProvider === 'bailian' && health?.cloud_video_configured ? 'bailian' : 'local';
+      const activeProvider =
+        videoProvider === 'bailian' && health?.cloud_video_configured
+          ? 'bailian'
+          : videoProvider === 'local_r2v' && health?.h3_ref2v_ready && refImages.length > 0
+          ? 'local_r2v'
+          : 'local';
       const r = await fetch('/api/generate-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1047,6 +1088,7 @@ export default function App() {
           height: aspect.height,
           provider: activeProvider,
           cloud_model: cloudVideoModel,
+          keep_audio: activeProvider === 'bailian' ? cloudKeepAudio : true,
           ref_images: refImages,
           shots: activeShots.map((s) => ({
             uid: s.uid,
@@ -1054,7 +1096,7 @@ export default function App() {
             video_prompt: (s.videoPrompt || '').trim(),
             motion: s.motion || '',
             duration: Math.max(3, Math.min(10, Number(s.duration) || 5)),
-            first_frame_filename: s.filename || '',
+            first_frame_filename: activeProvider === 'local_r2v' ? '' : s.filename || '',
           })),
         }),
       });
@@ -1236,7 +1278,13 @@ export default function App() {
         : seed) + 1;
 
     const activeProvider =
-      providerOverride || (videoProvider === 'bailian' && health?.cloud_video_configured ? 'bailian' : 'local');
+      providerOverride ||
+      (videoProvider === 'bailian' && health?.cloud_video_configured
+        ? 'bailian'
+        : videoProvider === 'local_r2v' && health?.h3_ref2v_ready && refImages.length > 0
+        ? 'local_r2v'
+        : 'local');
+    const effFirstFrame = activeProvider === 'local_r2v' ? '' : ff;
 
     setShots((prev) =>
       prev.map((s) =>
@@ -1256,6 +1304,7 @@ export default function App() {
           height: aspect.height,
           provider: activeProvider,
           cloud_model: cloudVideoModel,
+          keep_audio: activeProvider === 'bailian' ? cloudKeepAudio : true,
           ref_images: refImages,
           shots: [
             {
@@ -1264,7 +1313,7 @@ export default function App() {
               video_prompt: videoPrompt,
               motion: target.motion || '',
               duration: Math.max(3, Math.min(10, Number(target.duration) || 5)),
-              first_frame_filename: ff,
+              first_frame_filename: effFirstFrame,
             },
           ],
         }),
@@ -1301,10 +1350,12 @@ export default function App() {
             refreshHealth();
             pushToast(
               activeProvider === 'bailian'
-                ? ff
+                ? effFirstFrame
                   ? '云端图生视频完成 (万相)'
                   : '云端视频生成完成 (万相)'
-                : ff
+                : activeProvider === 'local_r2v'
+                ? '角色参考直出视频完成 (MiniMax H3 Ref2VA)'
+                : effFirstFrame
                 ? '图生视频完成 (MiniMax H3)'
                 : '动态视频生成完成 (MiniMax H3)',
               'success'
@@ -1384,7 +1435,7 @@ export default function App() {
           width: aspect.width,
           height: aspect.height,
           fps: 30,
-          transition: transitionType === 'none' ? 0 : 0.5,
+          transition: transitionType === 'none' ? 0 : transitionType === 'fastfade' ? 0.18 : 0.5,
           transition_type: transitionType,
           burn_subtitles: burnSubtitles,
           auto_align_tts: autoAlignTts,
@@ -1650,7 +1701,12 @@ export default function App() {
 
   const duplicateShot = (idx, shot) => {
     setShots((prev) => {
-      const clone = buildShot(shot.prompt, idx + 1, shot.narration || '');
+      const clone = {
+        ...buildShot(shot.prompt, idx + 1, shot.narration || ''),
+        videoPrompt: shot.videoPrompt || '',
+        motion: shot.motion || MOTION_CYCLE[(idx + 1) % MOTION_CYCLE.length],
+        duration: shot.duration || 4,
+      };
       const next = [...prev];
       next.splice(idx + 1, 0, clone);
       return next;
@@ -1874,6 +1930,7 @@ export default function App() {
               onRenameRefImage={handleRenameRefImage}
               onRemoveRefImage={handleRemoveRefImage}
               kontextReady={Boolean(health?.kontext_ready)}
+              h3Ref2vReady={Boolean(health?.h3_ref2v_ready)}
             />
           ) : activeStep === 2 ? (
             <StepTwoProduction
@@ -1911,6 +1968,7 @@ export default function App() {
               onReroll={handleRerollShot}
               videoWorkflowLoaded={Boolean(health?.video_workflow_loaded)}
               kontextReady={Boolean(health?.kontext_ready)}
+              h3Ref2vReady={Boolean(health?.h3_ref2v_ready)}
               refImages={refImages}
               imageEngine={imageEngine}
               onImageEngineChange={(val) => {
@@ -1920,11 +1978,19 @@ export default function App() {
               cloudVideoConfigured={Boolean(health?.cloud_video_configured)}
               cloudVideoModels={health?.cloud_video_models || []}
               videoProvider={videoProvider}
-              onVideoProviderChange={setVideoProvider}
+              onVideoProviderChange={(val) => {
+                manualVideoProvRef.current = true;
+                setVideoProvider(val);
+              }}
               cloudVideoModel={cloudVideoModel}
               onCloudVideoModelChange={setCloudVideoModel}
+              cloudKeepAudio={cloudKeepAudio}
+              onCloudKeepAudioChange={setCloudKeepAudio}
               onGenerateVideoSingle={(uid, useFirstFrame) =>
                 handleGenerateVideoSingle(uid, useFirstFrame, null)
+              }
+              onGenerateRefVideoSingle={(uid) =>
+                handleGenerateVideoSingle(uid, false, 'local_r2v')
               }
               onGenerateCloudVideoSingle={(uid, useFirstFrame) =>
                 handleGenerateVideoSingle(uid, useFirstFrame, 'bailian')
@@ -1946,7 +2012,10 @@ export default function App() {
               composeState={composeState}
               onCloseCompose={() => setComposeState((prev) => ({ ...prev, visible: false }))}
               transitionType={transitionType}
-              onTransitionTypeChange={setTransitionType}
+              onTransitionTypeChange={(val) => {
+                manualTransitionRef.current = true;
+                setTransitionType(val);
+              }}
               burnSubtitles={burnSubtitles}
               onBurnSubtitlesChange={setBurnSubtitles}
               autoAlignTts={autoAlignTts}

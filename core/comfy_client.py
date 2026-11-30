@@ -61,11 +61,20 @@ def _pick_first_matching(items, predicates):
 
 
 def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
-    """探测 ComfyUI 已安装的 Kontext/SDXL/LoRA 权重文件，用于自动解锁工作流。"""
+    """探测 ComfyUI 已安装的 Kontext / MiniMax H3 Ref2VA / SDXL / LoRA 权重文件，用于自动解锁工作流。"""
     base = server.rstrip("/")
     empty = {
         "kontext_ready": False,
-        "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": ""},
+        "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": "", "turbo_lora": ""},
+        "h3_ref2v_ready": False,
+        "h3_ref2v_models": {
+            "unet": "",
+            "lora": "",
+            "clip": "",
+            "video_vae": "",
+            "audio_vae": "",
+        },
+        "preferred_sdxl_ckpt": "",
         "checkpoints": [],
         "loras": [],
     }
@@ -79,7 +88,9 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
             return []
 
         unets = get_list("UNETLoader", "unet_name")
-        clips = get_list("DualCLIPLoader", "clip_name1")
+        dual_clips = get_list("DualCLIPLoader", "clip_name1")
+        single_clips = get_list("CLIPLoader", "clip_name")
+        clips = list(dict.fromkeys(dual_clips + single_clips))
         vaes = get_list("VAELoader", "vae_name")
         ckpts = get_list("CheckpointLoaderSimple", "ckpt_name")
         loras = get_list("LoraLoader", "lora_name")
@@ -99,9 +110,54 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
         vaes,
         [lambda s: s == "ae.safetensors", lambda s: "flux" in s and "ae" in s],
     )
+    k_turbo = _pick_first_matching(
+        loras,
+        [
+            lambda s: "kontext" in s and "turbo" in s,
+            lambda s: "flux" in s and "turbo" in s and "8" in s,
+            lambda s: "hyper-flux" in s and "8" in s,
+        ],
+    )
     kontext_ready = bool(k_unet and k_clipl and k_t5 and k_vae)
 
+    r2v_unet = _pick_first_matching(
+        unets,
+        [
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "int8" in s,
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s),
+        ],
+    )
+    r2v_lora = _pick_first_matching(
+        loras,
+        [
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "turbo" in s,
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s),
+        ],
+    )
+    h3_clip = _pick_first_matching(
+        clips,
+        [lambda s: "minimax_h3" in s and "qwen" in s, lambda s: "minimax" in s],
+    )
+    h3_vvae = _pick_first_matching(
+        vaes,
+        [lambda s: "minimax_h3" in s and "video" in s],
+    )
+    h3_avae = _pick_first_matching(
+        vaes,
+        [lambda s: "minimax_h3" in s and "audio" in s],
+    )
+    h3_ref2v_ready = bool(r2v_unet and h3_clip and h3_vvae and h3_avae)
+
     img_ckpts = [c for c in ckpts if "ace_step" not in c.lower()]
+    preferred_sdxl = _pick_first_matching(
+        img_ckpts,
+        [
+            lambda s: "juggernaut" in s,
+            lambda s: "realvis" in s,
+            lambda s: "xl" in s and "base" not in s,
+            lambda _s: True,
+        ],
+    )
     img_loras = [l for l in loras if "minimax_h3" not in l.lower()]
     return {
         "kontext_ready": kontext_ready,
@@ -110,7 +166,17 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
             "clip_l": k_clipl,
             "t5": k_t5,
             "vae": k_vae,
+            "turbo_lora": k_turbo,
         },
+        "h3_ref2v_ready": h3_ref2v_ready,
+        "h3_ref2v_models": {
+            "unet": r2v_unet,
+            "lora": r2v_lora,
+            "clip": h3_clip,
+            "video_vae": h3_vvae,
+            "audio_vae": h3_avae,
+        },
+        "preferred_sdxl_ckpt": preferred_sdxl,
         "checkpoints": img_ckpts,
         "loras": img_loras,
     }
