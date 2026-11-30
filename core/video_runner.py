@@ -253,12 +253,12 @@ def plan_h3_shot_dialogue(
 
 
 def _upgrade_framing_for_speech(scene_text, ref_count=1):
-    """开口说台词的镜头必须保证面部与嘴部清晰可见：自动将远景/背影升级为近中景 3/4 正面构图。"""
+    """开口说台词的镜头：升级远景/纯背影为斜侧近中景让观众看清侧脸口型，但严禁把人物视线拧向镜头打破第四面墙。"""
     s = (scene_text or "").strip().strip(" ,.")
     if not s:
         if ref_count >= 2:
-            return "A medium waist-up two-shot frames <Subject 1> on the left and <Subject 2> on the right angled toward the camera with clear facial visibility"
-        return "A medium chest-up shot frames <Subject 1> angled toward the camera with clear facial visibility"
+            return "A medium waist-up two-shot captured from a three-quarter side angle frames <Subject 1> and <Subject 2> conversing naturally within the scene"
+        return "A medium chest-up shot captured from a three-quarter side angle frames <Subject 1> engaged naturally in the scene"
 
     target_framing = "Medium waist-up two-shot" if ref_count >= 2 else "Medium chest-up shot"
     s = re.sub(
@@ -267,10 +267,8 @@ def _upgrade_framing_for_speech(scene_text, ref_count=1):
         s,
         flags=re.I,
     )
-    s = re.sub(r"\bfrom\s+behind\b", "facing three-quarters toward the camera", s, flags=re.I)
+    s = re.sub(r"\bfrom\s+behind\b", "captured from a three-quarter side angle", s, flags=re.I)
     s = re.sub(r"\bwalking\s+away\b", "standing and conversing", s, flags=re.I)
-    s = re.sub(r"\bstepping\s+forward\b", "angled three-quarters toward the camera", s, flags=re.I)
-    s = re.sub(r"\bhalf-turned\b", "angled three-quarters toward the camera", s, flags=re.I)
     s = re.sub(r"\bsilhouetted\b", "warmly lit on their faces", s, flags=re.I)
     s = re.sub(
         r",?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos)\b",
@@ -424,18 +422,21 @@ def build_video_prompt(
                 other_num = 2 if (eff_ref_count >= 2 and cnum == 1) else (1 if eff_ref_count >= 2 else None)
 
                 lead_word = "At the start of the shot," if t_idx == 0 else "Immediately afterward,"
-                face_dir = (
-                    f"faces three-quarters toward the camera and <Subject {other_num}>"
-                    if other_num
-                    else "faces toward the camera in clear light"
-                )
+                if other_num:
+                    gaze_dir = (
+                        f"watches the action in front of them and glances naturally toward <Subject {other_num}> without looking into the camera lens"
+                        if t_idx == 0
+                        else f"looks from the scene in front of them toward <Subject {other_num}> without looking into the camera lens"
+                    )
+                else:
+                    gaze_dir = "keeps a natural in-world eye-line on the scene in front of them without looking into the camera lens"
                 voice_ref_phrase = (
                     f"in the exact vocal timbre and cadence referenced from <Audio {anum}>"
                     if anum
                     else "in a clear natural conversational voice"
                 )
                 spoken_sentences.append(
-                    f"{lead_word} <Subject {cnum}> ({spk_id}) {face_dir}, gestures naturally, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
+                    f"{lead_word} <Subject {cnum}> ({spk_id}) {gaze_dir}, gestures naturally, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
                 )
 
             if eff_ref_count >= 2 and len(spoken_char_nums) == 1:
