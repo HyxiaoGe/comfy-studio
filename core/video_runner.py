@@ -61,17 +61,103 @@ def _strip_stiff_phrases(text):
     return out
 
 
-def _extract_or_default_audio_cue(action_text, scene_text):
-    combined = f"{action_text} {scene_text}".strip()
-    m = re.search(r"\bAudio\s*:\s*([^\n.]+)", combined, flags=re.I)
-    if m:
-        cue = m.group(1).strip(" ,.")
-        cleaned_action = re.sub(r"\bAudio\s*:\s*[^\n.]+\.?", "", action_text, flags=re.I).strip(" ,.")
-        return cleaned_action, cue
+def _extract_or_default_audio_cue(action_text, scene_text, has_dialogue=False):
+    for src in (action_text, scene_text):
+        if not src:
+            continue
+        m = re.search(r"\bAudio\s*:\s*([^\n]+)", src, flags=re.I)
+        if m:
+            cue = m.group(1).strip(" ,.")
+            cleaned_action = re.sub(r"\bAudio\s*:\s*[^\n]+", "", action_text, flags=re.I).strip(" ,.")
+            if has_dialogue:
+                cue = re.sub(r"\bno\s+(?:spoken\s+)?(?:speech|dialogue|voiceover)\b\s*,?", "", cue, flags=re.I).strip(" ,.")
+            return cleaned_action, cue
+    default_tail = "no background music" if has_dialogue else "no background music, no spoken dialogue"
     return (
         action_text,
-        "realistic natural environmental ambience and subtle physical foley matching the movement in the scene, no background music, no spoken dialogue",
+        f"realistic natural environmental ambience and subtle physical foley matching the movement in the scene, {default_tail}",
     )
+
+
+def _format_h3_dialogue(dialogue_text, dialogue_lang="", ref_labels=None, audio_slot_map=None):
+    """
+    将分镜里的角色台词解析为 MiniMax H3 Ref2VA 原生 <Audio j> 音色绑定 + <d>lang:xx ... </d> 口型对白语法。
+    支持：
+    - "[Character 1]: Jesse, look at this! | [Character 2]: Yo Mr. White!"
+    - "老白：你看这煎饼真讲究。"
+    - 未写说话人前缀时默认归属第 1 个角色。
+    返回: (voice_header_str, dialogue_lines_str, has_spoken_lines)
+    """
+    raw = (dialogue_text or "").strip()
+    slot_map = dict(audio_slot_map or {})
+    labels = [str(x or "").strip() for x in (ref_labels or [])]
+
+    voice_bindings = []
+    for pic_num in sorted(slot_map.keys()):
+        aud_num = slot_map[pic_num]
+        voice_bindings.append(
+            f"<Picture {pic_num}> speaks with the exact voice timbre, pitch, and cadence of <Audio {aud_num}>."
+        )
+    voice_header = " ".join(voice_bindings)
+
+    if not raw:
+        return voice_header, "", False
+
+    segments = [seg.strip() for seg in re.split(r"\s*(?:\||\n)+\s*", raw) if seg.strip()]
+    rendered_turns = []
+    spoken_speakers = set()
+
+    for seg in segments:
+        speaker_idx = 0
+        line_body = seg
+
+        # 匹配标准占位符前缀：[Character 1]: / <Picture 2>: / 角色1：
+        m_std = re.match(
+            r"^(?:\[\s*(?:Character|Role|Image|Picture)\s*(\d+)\s*\]|<\s*(?:Picture|Image|Character)\s*(\d+)\s*>|(?:Character|角色|人物)\s*(\d+))\s*[:：]\s*(.+)$",
+            seg,
+            flags=re.I,
+        )
+        if m_std:
+            num = int(m_std.group(1) or m_std.group(2) or m_std.group(3) or 1)
+            speaker_idx = max(0, num - 1)
+            line_body = m_std.group(4).strip()
+        else:
+            for idx, cname in enumerate(labels):
+                if not cname:
+                    continue
+                m_custom = re.match(rf"^{re.escape(cname)}\s*[:：]\s*(.+)$", seg, flags=re.I)
+                if m_custom:
+                    speaker_idx = idx
+                    line_body = m_custom.group(1).strip()
+                    break
+
+        # 若用户自己已写了 <d>...</d> 则剥离外层避免重复嵌套
+        line_body = re.sub(r"^<d>\s*(?:lang\s*:\s*[a-z]+\s*)?", "", line_body, flags=re.I)
+        line_body = re.sub(r"</d>$", "", line_body, flags=re.I).strip().strip('"“”')
+        if not line_body:
+            continue
+
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", line_body))
+        lang_code = "zh" if (has_cjk or str(dialogue_lang).lower() == "zh") else "en"
+        pic_num = speaker_idx + 1
+        pic_tag = f"<Picture {pic_num}>"
+        aud_num = slot_map.get(pic_num)
+        voice_clause = f" (in the voice of <Audio {aud_num}>, natural lip-sync)" if aud_num else " (natural lip-sync)"
+        rendered_turns.append(f"{pic_tag}{voice_clause} speaks: <d>lang:{lang_code} {line_body} </d>")
+        spoken_speakers.add(speaker_idx)
+
+    if not rendered_turns:
+        return voice_header, "", False
+
+    # 若画面有第 2 个角色但本镜只有 1 个人说话，显式约束另一人倾听不乱动嘴
+    if len(labels) >= 2 and len(spoken_speakers) == 1:
+        only_spk = next(iter(spoken_speakers))
+        other_idx = 1 if only_spk == 0 else 0
+        rendered_turns.append(
+            f"While <Picture {only_spk + 1}> speaks, <Picture {other_idx + 1}> listens attentively with closed lips and natural facial reactions."
+        )
+
+    return voice_header, " ".join(rendered_turns), True
 
 
 def build_video_prompt(
@@ -84,11 +170,14 @@ def build_video_prompt(
     ref_labels=None,
     ref_count=0,
     duration=5.0,
+    dialogue="",
+    dialogue_lang="",
+    audio_slot_map=None,
 ):
     """
-    构造适配不同视频后端的高自然度动态提示词：
-    - local_r2v: MiniMax H3 Ref2VA（<Picture 1>/<Picture 2> + 分时段动作 + Camera + Audio）
-    - local_i2v / local_t2v: MiniMax H3 FL2VA（去修图腔，改用 [0s-Xs] 导演脚本 + 错峰动作 + Audio 音效引导）
+    构造适配不同视频后端的高自然度动态与原声对白提示词：
+    - local_r2v: MiniMax H3 Ref2VA（<Picture 1>/<Picture 2> + <Audio 1>/<Audio 2> + <d> 台词口型同步）
+    - local_i2v / local_t2v: MiniMax H3 FL2VA（[0s-Xs] 导演脚本 + 错峰动作 + Audio 音效引导）
     - bailian_r2v: 百炼万相 R2V（character1 / character2 槽位绑定）
     - bailian_i2v / bailian_t2v: 百炼万相 I2V/T2V（强化主体微动作与自然肢体交互）
     """
@@ -96,6 +185,7 @@ def build_video_prompt(
     raw_base = _strip_stiff_phrases(base_prompt)
     clean_prefix = (prefix or "").strip().strip(" ,.")
     camera_cue = VIDEO_CAMERA_CUES.get((motion or "").strip().lower(), "steady natural handheld camera")
+    has_dlg_input = bool((dialogue or "").strip())
     try:
         dur = max(3.0, min(10.0, float(duration or 5.0)))
     except (TypeError, ValueError):
@@ -114,17 +204,26 @@ def build_video_prompt(
         style_head = f"{clean_prefix}. " if clean_prefix and ref_count == 0 else ""
         return f"{style_head}{mapped}, natural staggered human motion and expressive reactions, {camera_cue}"
 
-    # 2. 本地 MiniMax H3 Ref2VA（<Picture 1> / <Picture 2> + 时间轴 + Camera + Audio）
+    # 2. 本地 MiniMax H3 Ref2VA（<Picture 1> / <Picture 2> + <Audio 1> / <Audio 2> + 时间轴 + 对白口型）
     if target_engine == "local_r2v":
-        act_no_aud, audio_cue = _extract_or_default_audio_cue(raw_action, raw_base)
+        voice_header, dlg_block, has_spoken = _format_h3_dialogue(
+            dialogue,
+            dialogue_lang=dialogue_lang,
+            ref_labels=ref_labels,
+            audio_slot_map=audio_slot_map,
+        )
+        act_no_aud, audio_cue = _extract_or_default_audio_cue(
+            raw_action, raw_base, has_dialogue=has_spoken
+        )
+        audio_cue = map_ref_character_tokens(audio_cue, ref_labels=ref_labels, target="h3_r2v")
         scene_mapped = map_ref_character_tokens(raw_base, ref_labels=ref_labels, target="h3_r2v")
         act_mapped = map_ref_character_tokens(act_no_aud, ref_labels=ref_labels, target="h3_r2v")
 
-        if ref_count >= 2 and "<picture 1>" not in f"{scene_mapped} {act_mapped}".lower():
+        if ref_count >= 2 and "<picture 1>" not in f"{scene_mapped} {act_mapped} {dlg_block}".lower():
             cast_lead = (
                 "Featuring <Picture 1> on the left and <Picture 2> beside them, preserving each person's exact facial identity and outfit without blending."
             )
-        elif ref_count == 1 and "<picture 1>" not in f"{scene_mapped} {act_mapped}".lower():
+        elif ref_count == 1 and "<picture 1>" not in f"{scene_mapped} {act_mapped} {dlg_block}".lower():
             cast_lead = "Featuring the exact person(s) from <Picture 1> with identical facial features and outfit."
         else:
             cast_lead = ""
@@ -132,7 +231,8 @@ def build_video_prompt(
         style_lead = clean_prefix or "Cinematic live-action 35mm look, natural lighting, realistic everyday motion"
         has_timeline = bool(re.search(r"\[\s*\d+(?:\.\d+)?s\s*[-–]", act_mapped))
         if has_timeline:
-            timeline_block = act_mapped
+            scene_line = f"Scene: {scene_mapped}.\n" if scene_mapped else ""
+            timeline_block = f"{scene_line}{act_mapped}"
         elif act_mapped and scene_mapped:
             timeline_block = (
                 f"[0s-{mid}s] {scene_mapped}.\n"
@@ -142,18 +242,25 @@ def build_video_prompt(
             body = act_mapped or scene_mapped or "<Picture 1> moves naturally with expressive gestures and warm reactions"
             timeline_block = f"[0s-{dur_str}] {body}, natural asynchronous gestures, subtle head turns, and realistic ambient activity."
 
-        header = f"{style_lead}. {cast_lead}".strip()
+        if has_spoken and dlg_block:
+            timeline_block = f"{timeline_block}\nDialogue: {dlg_block}"
+            audio_line = f"clear natural spoken dialogue matching the reference voice timbre(s), layered over {audio_cue}"
+        else:
+            audio_line = audio_cue
+
+        header_parts = [p for p in (f"{style_lead}.", cast_lead, voice_header if has_spoken else "") if p]
+        header = " ".join(header_parts).strip()
         return (
             f"{header}\n\n"
             f"{timeline_block}\n\n"
             f"Camera: {camera_cue}, smooth natural framing.\n"
-            f"Audio: {audio_cue}.\n"
+            f"Audio: {audio_line}.\n"
             "No text, subtitles, logos or watermarks, no morphing or frozen statues."
         )
 
     # 3. 百炼万相 I2V / T2V
     if target_engine in ("bailian_i2v", "bailian_t2v"):
-        act_no_aud, _ = _extract_or_default_audio_cue(raw_action, raw_base)
+        act_no_aud, _ = _extract_or_default_audio_cue(raw_action, raw_base, has_dialogue=has_dlg_input)
         plain_act = map_ref_character_tokens(act_no_aud, ref_labels=ref_labels, target="plain")
         plain_base = map_ref_character_tokens(raw_base, ref_labels=ref_labels, target="plain")
         if has_first_frame:
@@ -169,7 +276,7 @@ def build_video_prompt(
         return ", ".join(parts)
 
     # 4. 本地 MiniMax H3 FL2VA（首帧图生视频 I2V / 纯文生视频 T2V）
-    act_no_aud, audio_cue = _extract_or_default_audio_cue(raw_action, raw_base)
+    act_no_aud, audio_cue = _extract_or_default_audio_cue(raw_action, raw_base, has_dialogue=has_dlg_input)
     plain_act = map_ref_character_tokens(act_no_aud, ref_labels=ref_labels, target="plain")
     plain_base = map_ref_character_tokens(raw_base, ref_labels=ref_labels, target="plain")
 
@@ -332,6 +439,7 @@ def build_ref2v_workflow(
     template,
     prompt,
     ref_image_names,
+    ref_audio_names=None,
     seed=42,
     duration=5.0,
     width=1344,
@@ -348,11 +456,12 @@ def build_ref2v_workflow(
     """
     基于 MiniMax H3 Ref2VA API 模板构建多角色参考直出视频工作流：
     通过 MiniMaxH3ReferenceToVideo 的 V3 动态槽位 ref_images.ref_image_0..N 注入单人参考图，
-    提示词中使用 <Picture 1>, <Picture 2> 对应各参考主体。
+    可选通过 ref_audios.ref_audio_0..M (LoadAudio) 注入角色原声样本，对应 <Picture i> 与 <Audio j>。
     """
     refs = [r for r in (ref_image_names or []) if isinstance(r, str) and r.strip()][:5]
     if not refs:
         raise ValueError("MiniMax H3 Ref2VA 需要至少 1 张角色或场景参考图")
+    aud_refs = [a for a in (ref_audio_names or []) if isinstance(a, str) and a.strip()][:5]
 
     wf = copy.deepcopy(template)
     try:
@@ -396,9 +505,9 @@ def build_ref2v_workflow(
     r2v_inputs["prompt"] = (prompt or "").strip()
     r2v_inputs["ref_image_size"] = "max" if ref_image_size == "max" else "match"
 
-    # 清理旧的动态槽位并按 0-indexed 注入 ref_images.ref_image_0, ref_images.ref_image_1 ...
+    # 清理旧的动态槽位并按 0-indexed 注入 ref_images.ref_image_0..N 与 ref_audios.ref_audio_0..M
     for k in list(r2v_inputs.keys()):
-        if k.startswith("ref_images."):
+        if k.startswith(("ref_images.", "ref_audios.")):
             r2v_inputs.pop(k, None)
 
     for idx, rname in enumerate(refs):
@@ -409,6 +518,15 @@ def build_ref2v_workflow(
             "_meta": {"title": f"加载参考图 <Picture {idx + 1}>"},
         }
         r2v_inputs[f"ref_images.ref_image_{idx}"] = [load_id, 0]
+
+    for a_idx, aname in enumerate(aud_refs):
+        aload_id = f"r2v_audio_load_{a_idx}"
+        wf[aload_id] = {
+            "class_type": "LoadAudio",
+            "inputs": {"audio": aname},
+            "_meta": {"title": f"加载角色原声 <Audio {a_idx + 1}>"},
+        }
+        r2v_inputs[f"ref_audios.ref_audio_{a_idx}"] = [aload_id, 0]
 
     for node_id, n in list(wf.items()):
         if not isinstance(n, dict):

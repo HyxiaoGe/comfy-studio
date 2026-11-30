@@ -327,7 +327,7 @@ def download_outputs(server, entry, out_dir, file_id, media_keys=("images",), ov
 
 
 def upload_image(server, local_path, overwrite=True, timeout=60):
-    """上传本地图片到 ComfyUI /upload/image，返回 LoadImage 可用的文件标识。"""
+    """上传本地图片或音频文件到 ComfyUI /upload/image (input 目录)，返回 LoadImage/LoadAudio 可用的文件标识。"""
     if not local_path or not os.path.isfile(local_path):
         raise FileNotFoundError("找不到待上传参考图：%s" % local_path)
     filename = os.path.basename(local_path)

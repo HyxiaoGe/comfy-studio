@@ -147,6 +147,12 @@ export const NARRATION_STYLES = [
   { value: '幽默吐槽', label: '轻松日常', badge: '活泼俏皮' },
 ];
 
+export const DIALOGUE_MODES = [
+  { value: 'narration', label: '画外旁白', title: '中文旁白配音 + 字幕' },
+  { value: 'dialogue_en', label: '英文原声台词', title: 'H3 原声口型直出英文台词 + 中文意译字幕' },
+  { value: 'dialogue_zh', label: '中文原声台词', title: 'H3 原声口型直出中文台词 + 中文字幕' },
+];
+
 export const TRANSITION_OPTIONS = [
   { value: 'fastfade', label: '电影快切 (0.18s)', badge: '推荐' },
   { value: 'none', label: '直接硬切', badge: 'Cut' },

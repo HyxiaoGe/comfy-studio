@@ -12,8 +12,10 @@ import mimetypes
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -44,6 +46,7 @@ from core.ffmpeg_composer import (  # noqa: E402
     compose_storyboard_video,
     detect_nvenc,
     ensure_even,
+    extract_clean_voice_sample,
     has_ffmpeg,
     has_subtitle_filter,
     probe_media_info,
@@ -281,6 +284,8 @@ def new_video_job(
 
     clean_refs = []
     ref_labels = []
+    ref_audio_filenames = []
+    audio_slot_map = {}
     for idx, r in enumerate(ref_images or []):
         if not isinstance(r, dict):
             continue
@@ -288,7 +293,13 @@ def new_video_job(
         if not _safe_filename(fn):
             continue
         clean_refs.append(fn)
-        ref_labels.append(str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}")
+        char_slot = len(clean_refs)
+        ref_labels.append(str(r.get("name") or f"角色{char_slot}").strip() or f"角色{char_slot}")
+        if len(clean_refs) <= 5:
+            afn = str(r.get("audioFilename") or r.get("audio_filename") or "").strip()
+            if _safe_filename(afn) and os.path.isfile(os.path.join(AUDIO_DIR, afn)) and len(ref_audio_filenames) < 5:
+                ref_audio_filenames.append(afn)
+                audio_slot_map[char_slot] = len(ref_audio_filenames)
 
     norm_cmodel = (cloud_model or "wan2.6-i2v-flash").strip()
     eff_keep_audio = (
@@ -326,6 +337,9 @@ def new_video_job(
             ref_labels=ref_labels,
             ref_count=len(clean_refs),
             duration=dur,
+            dialogue=s.get("dialogue") or "",
+            dialogue_lang=s.get("dialogue_lang") or "",
+            audio_slot_map=audio_slot_map if target_engine == "local_r2v" else None,
         )
         uid = s.get("uid") if isinstance(s.get("uid"), str) else (
             shot_uids[idx] if shot_uids and idx < len(shot_uids) and isinstance(shot_uids[idx], str) else ""
@@ -346,6 +360,7 @@ def new_video_job(
         "resolution": resolution or "720P",
         "keep_audio": eff_keep_audio,
         "ref_filenames": clean_refs,
+        "ref_audio_filenames": ref_audio_filenames,
         "ref_labels": ref_labels,
         "prompts": [s["prompt"] for s in norm_shots],
         "shot_uids": uids,
@@ -519,6 +534,7 @@ def run_job(job_id):
             if _safe_filename(fn) and os.path.isfile(os.path.join(OUT_DIR, fn))
         ]
         uploaded_r2v_refs = []
+        uploaded_r2v_audios = []
         r2v_models = {}
         if is_local_r2v:
             if not ref_paths:
@@ -532,6 +548,10 @@ def run_job(job_id):
             r2v_models = caps.get("h3_ref2v_models") or {}
             for rp in ref_paths[:5]:
                 uploaded_r2v_refs.append(upload_image(COMFYUI, rp))
+            for afn in (job.get("ref_audio_filenames") or [])[:5]:
+                ap = os.path.join(AUDIO_DIR, afn)
+                if _safe_filename(afn) and os.path.isfile(ap):
+                    uploaded_r2v_audios.append(upload_image(COMFYUI, ap))
             template = load_json(REF2V_WORKFLOW_PATH)
         elif is_cloud:
             template = None
@@ -575,6 +595,7 @@ def run_job(job_id):
                     template,
                     prompt=vshot.get("prompt") or "",
                     ref_image_names=uploaded_r2v_refs,
+                    ref_audio_names=uploaded_r2v_audios,
                     seed=clip_seed,
                     duration=vshot.get("duration") or 5.0,
                     width=job["width"],
@@ -1158,6 +1179,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_bgm_suggest()
         elif path == "/api/upload-audio":
             self._handle_upload_binary(AUDIO_DIR, (".mp3", ".wav", ".m4a", ".ogg", ".flac"), 30 * 1024 * 1024, "/audio/")
+        elif path == "/api/extract-ref-voice":
+            self._handle_extract_ref_voice()
         elif path == "/api/upload-image":
             self._handle_upload_binary(OUT_DIR, (".png", ".jpg", ".jpeg", ".webp"), 20 * 1024 * 1024, "/results/")
         else:
@@ -1201,6 +1224,67 @@ class Handler(BaseHTTPRequestHandler):
         with open(os.path.join(target_dir, fname), "wb") as f:
             f.write(body)
         self._json({"filename": fname, "url": f"{url_prefix}{fname}", "size": len(body)})
+
+    def _handle_extract_ref_voice(self):
+        allowed_exts = (".wav", ".mp3", ".m4a", ".ogg", ".flac", ".mp4", ".mov", ".mkv", ".webm")
+        max_bytes = 250 * 1024 * 1024
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > max_bytes:
+            self._json({"error": "媒体文件大小不合法（最大支持 250 MB 片段）"}, 400)
+            return
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        raw_name = urllib.parse.unquote(self.headers.get("X-Filename") or "voice.wav")
+        try:
+            raw_name = os.path.basename(raw_name.strip())
+        except Exception:  # noqa: BLE001
+            raw_name = "voice.wav"
+        ext = os.path.splitext(raw_name)[1].lower()
+        if ext not in allowed_exts:
+            self._json({"error": f"不支持的音视频格式：{ext or '未知'}"}, 400)
+            return
+
+        start_raw = (qs.get("start") or [self.headers.get("X-Start") or "0"])[0]
+        dur_raw = (qs.get("duration") or [self.headers.get("X-Duration") or "10"])[0]
+        denoise_raw = (qs.get("denoise") or [self.headers.get("X-Denoise") or "1"])[0]
+        denoise = str(denoise_raw).strip().lower() not in ("0", "false", "no")
+
+        stem = "".join(
+            ch for ch in os.path.splitext(raw_name)[0] if ch.isalnum() or ch in ("-", "_")
+        )[:24] or "role"
+        out_fname = f"ref_voice_{stem}_{uuid.uuid4().hex[:8]}.wav"
+        os.makedirs(AUDIO_DIR, exist_ok=True)
+        out_path = os.path.join(AUDIO_DIR, out_fname)
+
+        body = self.rfile.read(length)
+        tmp_fd, tmp_src = tempfile.mkstemp(prefix="cs_voice_src_", suffix=ext)
+        try:
+            with os.fdopen(tmp_fd, "wb") as tf:
+                tf.write(body)
+            res = extract_clean_voice_sample(
+                tmp_src,
+                out_path,
+                start_sec=start_raw,
+                duration_sec=dur_raw,
+                denoise=denoise,
+            )
+            self._json({
+                "filename": out_fname,
+                "url": f"/audio/{out_fname}",
+                "duration": res["duration"],
+            })
+        except Exception as e:  # noqa: BLE001
+            if os.path.exists(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+            self._json({"error": str(e)}, 400)
+        finally:
+            if os.path.exists(tmp_src):
+                try:
+                    os.remove(tmp_src)
+                except OSError:
+                    pass
 
     def _handle_narration(self):
         data, err = self._read_json_body()
@@ -1264,6 +1348,8 @@ class Handler(BaseHTTPRequestHandler):
             target_duration = raw_dur
         raw_mode = (data.get("mode") or "storyboard").strip().lower()
         mode = "video" if raw_mode == "video" else "storyboard"
+        raw_dm = (data.get("dialogue_mode") or "narration").strip().lower()
+        dialogue_mode = raw_dm if raw_dm in ("narration", "dialogue_en", "dialogue_zh") else "narration"
         ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
         try:
             res = generate_storyboard(
@@ -1274,6 +1360,7 @@ class Handler(BaseHTTPRequestHandler):
                 narration_style=data.get("narration_style") or "绘本故事",
                 mode=mode,
                 ref_images=ref_images,
+                dialogue_mode=dialogue_mode,
             )
             self._json(res)
         except Exception as e:  # noqa: BLE001
@@ -1459,9 +1546,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             prompt = (item.get("prompt") or "").strip()
             video_prompt = (item.get("video_prompt") or "").strip()
+            dialogue = (item.get("dialogue") or "").strip()
+            dialogue_lang = (item.get("dialogue_lang") or "").strip()
             motion = (item.get("motion") or "").strip()
             ff = "" if provider == "local_r2v" else (item.get("first_frame_filename") or "").strip()
-            if not prompt and not video_prompt and not ff:
+            if not prompt and not video_prompt and not dialogue and not ff:
                 self._json({"error": f"第 {idx + 1} 个分镜缺少提示词或参考首帧图"}, 400)
                 return
             if ff:
@@ -1475,6 +1564,8 @@ class Handler(BaseHTTPRequestHandler):
                 "uid": item.get("uid") if isinstance(item.get("uid"), str) else "",
                 "prompt": prompt,
                 "video_prompt": video_prompt,
+                "dialogue": dialogue,
+                "dialogue_lang": dialogue_lang,
                 "motion": motion,
                 "duration": item.get("duration") or 5.0,
                 "first_frame_filename": ff,

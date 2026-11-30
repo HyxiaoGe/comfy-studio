@@ -216,6 +216,7 @@ def generate_storyboard(
     narration_style="绘本故事",
     mode="storyboard",
     ref_images=None,
+    dialogue_mode="narration",
     timeout=120,
 ):
     """
@@ -237,12 +238,22 @@ def generate_storyboard(
     count, target_dur, per_shot = plan_storyboard_scope(shot_count, target_duration, mode=norm_mode)
     style_hint = (visual_style or "").strip()
 
+    norm_dlg_mode = (dialogue_mode or "narration").strip().lower()
+    if norm_dlg_mode not in ("narration", "dialogue_en", "dialogue_zh"):
+        norm_dlg_mode = "narration"
+
     ref_slots = []
     for idx, r in enumerate((ref_images or [])[:5]):
         if not isinstance(r, dict):
             continue
         rname = str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}"
-        ref_slots.append({"slot": idx + 1, "tag": f"[Character {idx + 1}]", "name": rname})
+        has_voice = bool(str(r.get("audioFilename") or r.get("audio_filename") or "").strip())
+        ref_slots.append({
+            "slot": idx + 1,
+            "tag": f"[Character {idx + 1}]",
+            "name": rname,
+            "has_voice": has_voice,
+        })
 
     narration_len_hint = (
         f"每镜约 {max(12, min(42, per_shot * 3))} 个汉字左右，贴合约 {per_shot} 秒阅读节奏"
@@ -250,15 +261,46 @@ def generate_storyboard(
         else ("12~28个汉字，贴合5秒视频节奏" if norm_mode == "video" else "10~26个汉字，贴合3~5秒阅读节奏")
     )
 
+    if norm_dlg_mode == "dialogue_en":
+        dlg_field_spec = (
+            '      "dialogue": "该镜角色说出的地道英文原声台词（格式严格为 `[Character 1]: 英文台词` 或两人短促一问一答 `[Character 1]: 短句 | [Character 2]: 短句`；若某镜纯动作无台词可填 \\"\\"；单镜总词数严格控制在 6~15 个英文单词内，确保 5 秒内从容说完不断句）",\n'
+            '      "narration": "与上方英文台词精准对应的地道中文译文字幕（若单镜两人对话可用 `老白：… / 小粉：…` 区分；纯动作无台词镜可留空或写简短环境字幕）",\n'
+        )
+        dlg_rules = (
+            "【角色英文原声对白 + 中文字幕模式要求】\n"
+            "1. 本片不使用画外音解说，全部采用剧中人物开口说英文原声台词（贴合角色原本性格口癖，例如老白严谨冷幽默、小粉美式街头口语 Yo Mr. White 等）！\n"
+            "2. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的微表情反应，且 `Audio:` 中只写环境音效（勿写 no speech）；\n"
+            "3. 单镜 5 秒时长有限，切忌长篇大论！每镜英文台词控制在 6~15 个词以内，干脆利落有梗。\n"
+        )
+    elif norm_dlg_mode == "dialogue_zh":
+        dlg_field_spec = (
+            '      "dialogue": "该镜角色开口说出的自然中文口语台词（格式严格为 `[Character 1]: 中文台词` 或 `[Character 2]: 中文台词`；单镜控制在 8~20 个汉字以内，贴合 5 秒说话语速；纯动作镜可填 \\"\\"）",\n'
+            '      "narration": "烧录在画面底部的对应中文字幕文案（与台词内容一致，不含 [Character N] 占位符）",\n'
+        )
+        dlg_rules = (
+            "【角色中文原声对白模式要求】\n"
+            "1. 本片采用角色亲自开口说中文对白，台词要符合角色性格与烟火气口语，每镜 8~20 字以内；\n"
+            "2. 有台词的镜头，在 `video_prompt` 中配合描写说话角色张嘴说话与手势，且 `Audio:` 中只写环境音效（勿写 no speech）。\n"
+        )
+    else:
+        dlg_field_spec = (
+            '      "dialogue": "",\n'
+            f'      "narration": "对应的中文口语化旁白解说词（{narration_len_hint}，不要出现第几镜或括号舞台提示）",\n'
+        )
+        dlg_rules = ""
+
     if ref_slots:
-        slot_desc = "；".join(f'{s["tag"]} 对应「{s["name"]}」' for s in ref_slots)
+        slot_desc = "；".join(
+            f'{s["tag"]} 对应「{s["name"]}」{"（已绑定原声）" if s["has_voice"] else ""}'
+            for s in ref_slots
+        )
         ref_rules = (
             "【参考图优先（Reference-First）铁律 —— 极其重要！】\n"
             f"当前项目已挂载 {len(ref_slots)} 张角色参考图：{slot_desc}。\n"
             "1. 角色外貌、发型、五官、年龄、族裔和服装 100% 由参考图决定！`prefix` 只允许写纯视觉媒介、镜头质感、色调与光影（如 Cinematic live-action 35mm film look, warm morning sunlight, shallow depth of field, subtle film grain, no text），严禁在 `prefix` 或 `prompt` 里编造任何主角发型、胡子、眼镜、衣服（如 hoodie/jacket）等外貌词，避免与参考图冲突！\n"
-            "2. 在每镜英文 `prompt` 和 `video_prompt` 中，提到上述参考角色时必须统一使用占位符 `[Character 1]`、`[Character 2]`（对应上方编号），并在多人或含路人/摊主的镜头里明确标注左右/前景方位（如 `[Character 1] on the left`, `[Character 2] in the center`, `a local street vendor in an apron on the right`），严禁漏写需要出场的角色！\n"
-            "3. 严禁生成呆板站桩姿！绝对禁止写 `hands in pockets`、`standing side by side facing camera`；每镜 `prompt` 必须描写正在发生中的非对称自然动作与生动表情（如侧身探头观察、一只手指向铁板交谈、手举美食到嘴边相视而笑）。\n"
-            "4. 中文 `narration` 里请自然使用角色的中文称呼（如故事创意或参考图名称里的名字），绝对不要出现 `[Character 1]`。\n"
+            "2. 在每镜英文 `prompt`、`video_prompt` 与 `dialogue` 说话人标记中，提到上述参考角色时必须统一使用占位符 `[Character 1]`、`[Character 2]`（对应上方编号），并在多人或含路人/摊主的镜头里明确标注具体背景环境与左右方位（即使是特写镜头也要写明如 `blurred Beijing hutong gray brick wall in background`，严禁留白导致参考图原背景渗入！）；\n"
+            "3. 严禁生成呆板站桩姿！绝对禁止写 `hands in pockets`、`standing side by side facing camera`；每镜 `prompt` 必须描写正在发生中的非对称自然动作与生动表情。\n"
+            "4. 中文 `narration` 字幕里请自然使用角色的中文名字，绝对不要出现 `[Character 1]`。\n"
         )
     else:
         ref_rules = (
@@ -268,8 +310,13 @@ def generate_storyboard(
             "3. 如果下方画风参考中包含与当前创意无关的旧动物/旧角色，必须彻底忽略旧角色，只保留绘画媒介与色调质感。\n"
         )
 
+    audio_suffix_hint = (
+        "no background music"
+        if norm_dlg_mode != "narration"
+        else "no speech, no music"
+    )
     system_msg = (
-        "你是一位精通 AI 角色参考生图（FLUX Kontext）与音画视频导演（MiniMax H3 / 万相 2.6）的资深分镜总监。\n"
+        "你是一位精通 AI 角色参考生图（FLUX Kontext）与音画口型视频导演（MiniMax H3 / 万相 2.6）的资深分镜总监。\n"
         "请根据用户的创意主题，设计一套叙事连贯、姿态生动、动作错峰不僵硬的分镜脚本，并严格以 JSON 对象返回。\n"
         "输出格式：\n"
         "{\n"
@@ -278,20 +325,21 @@ def generate_storyboard(
         '  "negative_prompt": "英文通用负提示词（包含 blurry, low quality, text, watermark, extra limbs, deformed hands, morphing 等）",\n'
         '  "shots": [\n'
         "    {\n"
-        '      "prompt": "英文首帧画面构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、环境与光影细节（不要重复 prefix 画风词）",\n'
-        '      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, no speech, no music",\n'
-        f'      "narration": "对应的中文口语化旁白解说词（{narration_len_hint}，不要出现第几镜或括号舞台提示）",\n'
+        '      "prompt": "英文首帧/场景构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、具体背景建筑环境与光影细节（不要重复 prefix 画风词）",\n'
+        f'      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, {audio_suffix_hint}",\n'
+        f"{dlg_field_spec}"
         '      "motion": "zoom_in | zoom_out | pan_left | pan_right | static",\n'
         f'      "duration": {per_shot}\n'
         "    }\n"
         "  ]\n"
         "}\n"
         f"{ref_rules}"
+        f"{dlg_rules}"
         "通用要求：\n"
         f"1. `shots` 数组长度必须严格等于 {count}；\n"
-        "2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述（如滋滋铁板声、脚步声、市集环境音，注明 no speech, no music）；\n"
+        "2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述；\n"
         "3. 镜头景别要有起承转合（全景定场 → 中景推进互动 → 近景细节/高潮 → 温暖收尾）；\n"
-        "4. `duration` 为 3 到 10 之间的整数秒数；`motion` 只能从 zoom_in、zoom_out、pan_left、pan_right、static 中选择；\n"
+        "4. `duration` 为 4 到 8 之间的整数秒数（对白镜头推荐 5 秒）；`motion` 只能从 zoom_in、zoom_out、pan_left、pan_right、static 中选择；\n"
         "5. 只输出严格合法的 JSON 对象，不要输出任何额外解释。"
     )
 
@@ -307,12 +355,18 @@ def generate_storyboard(
         if ref_slots
         else ""
     )
+    dlg_mode_label = {
+        "narration": "画外音旁白解说",
+        "dialogue_en": "角色英文原声对白 + 底部中文字幕",
+        "dialogue_zh": "角色中文原声对白 + 底部中文字幕",
+    }[norm_dlg_mode]
     user_msg = (
         f"创意主题：{clean_idea}\n"
         f"{scope_line}"
         f"{ref_line}"
         f"生成模式：{'动态音画短片' if norm_mode == 'video' else '角色锁脸生图 + 动态视频'}\n"
-        f"旁白风格：{narration_style or '绘本故事'}\n"
+        f"声音/台词模式：{dlg_mode_label}\n"
+        f"台词/旁白基调：{narration_style or '绘本故事'}\n"
         f"画风参考（如有）：{style_hint or '请根据主题自动匹配最合适的 35mm 电影实拍、温暖插画或动画画风'}\n"
     )
 
@@ -370,9 +424,17 @@ def generate_storyboard(
         except (TypeError, ValueError):
             dur = per_shot
         dur = max(3, min(12, dur))
+        dlg_val = str(item.get("dialogue") or "").strip() if norm_dlg_mode != "narration" else ""
+        dlg_lang = (
+            "en"
+            if norm_dlg_mode == "dialogue_en"
+            else ("zh" if norm_dlg_mode == "dialogue_zh" else "")
+        )
         shots.append({
             "prompt": str(item.get("prompt") or "").strip(),
             "video_prompt": str(item.get("video_prompt") or item.get("videoPrompt") or "").strip(),
+            "dialogue": dlg_val,
+            "dialogue_lang": dlg_lang if dlg_val else "",
             "narration": str(item.get("narration") or "").strip(),
             "motion": motion,
             "duration": dur,

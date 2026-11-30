@@ -186,6 +186,64 @@ def probe_media_info(path):
         return {"duration": 0.0, "has_video": True, "has_audio": False, "width": 0, "height": 0}
 
 
+def extract_clean_voice_sample(
+    src_path,
+    out_wav_path,
+    start_sec=0.0,
+    duration_sec=10.0,
+    denoise=True,
+):
+    """
+    从任意音频或视频文件中提取单人角色参考干声（24kHz 单声道 16-bit WAV）：
+    可选启用人声频段带通 + FFT 降噪以压低轻微背景音乐与环境底噪，并做响度归一化。
+    """
+    if not has_ffmpeg():
+        raise RuntimeError("未检测到 ffmpeg，无法提取角色参考音频")
+    if not src_path or not os.path.isfile(src_path):
+        raise FileNotFoundError(f"找不到源媒体文件：{src_path}")
+
+    info = probe_media_info(src_path)
+    if not info.get("has_audio"):
+        raise RuntimeError("该文件中不包含可提取的音轨")
+
+    try:
+        st = max(0.0, float(start_sec or 0.0))
+    except (TypeError, ValueError):
+        st = 0.0
+    try:
+        dur = max(2.0, min(25.0, float(duration_sec or 10.0)))
+    except (TypeError, ValueError):
+        dur = 10.0
+
+    af_chain = []
+    if denoise:
+        # 过滤低频轰鸣与高频嘶声，配合 afftdn 压制轻微底噪/低音量伴奏
+        af_chain.append("highpass=f=85")
+        af_chain.append("lowpass=f=7800")
+        af_chain.append("afftdn=nf=-22")
+    af_chain.append("dynaudnorm=f=150:g=11")
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_wav_path)), exist_ok=True)
+    cmd = ["ffmpeg", "-y"]
+    if st > 0.01:
+        cmd += ["-ss", f"{st:.2f}"]
+    cmd += [
+        "-i", src_path,
+        "-t", f"{dur:.2f}",
+        "-vn",
+        "-ac", "1",
+        "-ar", "24000",
+        "-af", ",".join(af_chain),
+        "-c:a", "pcm_s16le",
+        out_wav_path,
+    ]
+    _run_ffmpeg(cmd)
+    out_dur = probe_audio_duration(out_wav_path)
+    if out_dur < 0.5:
+        raise RuntimeError("截取出的音频过短（不足 0.5 秒），请检查起始秒数是否超出视频总长")
+    return {"path": os.path.abspath(out_wav_path), "duration": out_dur}
+
+
 def render_shot_clip(image_path, out_clip_path, motion, width, height, duration, fps):
     """将单张静态图渲染为带运镜的中间视频片段。"""
     vf = build_motion_filter(motion, width, height, duration, fps)
@@ -315,8 +373,12 @@ def _concat_with_xfade(
         next_input_idx += 1
 
     va_inputs = []
-    for start_s, clip_dur, vpath in (video_audio_events or []):
-        va_inputs.append((next_input_idx, start_s, clip_dur))
+    for item in (video_audio_events or []):
+        if len(item) >= 4:
+            start_s, clip_dur, vpath, has_tts_here = item[0], item[1], item[2], bool(item[3])
+        else:
+            start_s, clip_dur, vpath, has_tts_here = item[0], item[1], item[2], bool(tts_inputs)
+        va_inputs.append((next_input_idx, start_s, clip_dur, has_tts_here))
         cmd += ["-i", vpath]
         next_input_idx += 1
 
@@ -372,8 +434,8 @@ def _concat_with_xfade(
         )
         mix_labels.append(f"[{lbl}]")
 
-    va_vol = 0.28 if tts_inputs else 0.90
-    for idx, (inp_idx, start_s, clip_dur) in enumerate(va_inputs):
+    for idx, (inp_idx, start_s, clip_dur, has_tts_here) in enumerate(va_inputs):
+        va_vol = 0.28 if has_tts_here else 1.00
         delay_ms = max(0, int(round(start_s * 1000)))
         lbl = f"va{idx}"
         filter_parts.append(
@@ -385,8 +447,8 @@ def _concat_with_xfade(
 
     if bgm_idx is not None:
         raw_vol = max(0.05, min(1.5, float(bgm_volume or 0.35)))
-        # 有旁白人声时自动把 BGM 压低一档（ducking），保证人声清晰
-        eff_vol = raw_vol * 0.45 if tts_inputs else raw_vol
+        # 有旁白人声或原声对白音轨时自动把 BGM 压低一档（ducking），保证台词清晰
+        eff_vol = raw_vol * 0.42 if (tts_inputs or va_inputs) else raw_vol
         fade_len = min(1.5, max(0.3, total_duration * 0.2))
         fade_start = max(0.0, total_duration - fade_len)
         filter_parts.append(
@@ -529,7 +591,7 @@ def compose_storyboard_video(
                 tts_events.append((start_t, tts_path))
             if use_video and shot.get("use_video_audio", True) and v_info["has_audio"]:
                 va_dur = min(dur, v_info["duration"] or dur)
-                video_audio_events.append((start_t, va_dur, vpath))
+                video_audio_events.append((start_t, va_dur, vpath, bool(tts_path)))
 
             narr = (shot.get("narration") or "").strip()
             if narr:
@@ -626,6 +688,6 @@ def compose_storyboard_video(
         "fps": fps,
         "duration": round(total_duration, 2),
         "subtitles_burned": subtitles_burned,
-        "has_audio": bool(bgm_path or tts_events),
+        "has_audio": bool(bgm_path or tts_events or video_audio_events),
         "tts_count": len(tts_events),
     }

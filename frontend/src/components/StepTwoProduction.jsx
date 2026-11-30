@@ -25,6 +25,7 @@ export default function StepTwoProduction({
   shots,
   aspect,
   mode,
+  dialogueMode = 'narration',
   viewMode,
   onViewModeChange,
   ttsVoice,
@@ -46,6 +47,7 @@ export default function StepTwoProduction({
   onAddShot,
   onChangePrompt,
   onChangeVideoPrompt,
+  onChangeDialogue,
   onChangeNarration,
   onChangeMotion,
   onChangeDuration,
@@ -88,9 +90,19 @@ export default function StepTwoProduction({
   }, []);
 
   const isVideoMode = mode === 'video';
-  const promptShots = shots.filter((s) => (s.prompt || '').trim().length > 0);
+  const h3NativeSpeech = isVideoMode && videoProvider !== 'bailian';
+  const boundVoiceCount = refImages.filter((r) => Boolean(r.audioFilename)).length;
+  const dialogueShots = shots.filter((s) => Boolean((s.dialogue || '').trim()));
+  const promptShots = shots.filter(
+    (s) =>
+      (s.prompt || '').trim().length > 0 ||
+      (s.videoPrompt || '').trim().length > 0 ||
+      (s.dialogue || '').trim().length > 0
+  );
   const narrShots = shots.filter((s) => (s.narration || '').trim().length > 0);
-  const missingTtsCount = narrShots.filter((s) => !s.ttsFilename).length;
+  const missingTtsCount = narrShots.filter(
+    (s) => !s.ttsFilename && !(h3NativeSpeech && (s.dialogue || '').trim())
+  ).length;
   const isShotMediaReady = (s) => (isVideoMode ? Boolean(s.videoFilename) : Boolean(s.filename || s.videoFilename));
   const missingMediaCount = promptShots.filter((s) => !isShotMediaReady(s)).length;
   const videoReadyCount = shots.filter((s) => Boolean(s.videoFilename)).length;
@@ -114,7 +126,9 @@ export default function StepTwoProduction({
       : '动态视频'
     : '分镜图';
   let primaryLabel =
-    narrShots.length > 0 && ttsConfigured
+    h3NativeSpeech && dialogueShots.length > 0 && missingTtsCount === 0
+      ? `一键生成原声对白${defaultVerb}`
+      : missingTtsCount > 0 && ttsConfigured
       ? `一键生成配音与${defaultVerb}`
       : `批量生成${defaultVerb}`;
   let primaryTitle = ttsConfigured
@@ -302,10 +316,12 @@ export default function StepTwoProduction({
                     ? [
                         {
                           value: 'local_r2v',
-                          label: h3Ref2vReady ? `H3 参考直出 (${refImages.length}图)` : 'H3 参考 (待载入)',
+                          label: h3Ref2vReady
+                            ? `H3 参考直出 (${refImages.length}图${boundVoiceCount > 0 ? `·${boundVoiceCount}声` : ''})`
+                            : 'H3 参考 (待载入)',
                           icon: UserCheck,
                           title: h3Ref2vReady
-                            ? '跳过静态首帧，直接将单人参考图喂给 MiniMax H3 Ref2VA 一步直出有声动态视频'
+                            ? '跳过静态首帧，直接将单人参考图与角色原声喂给 MiniMax H3 Ref2VA 一步直出原声口型视频'
                             : 'Windows 下载好 minimax_h3_ref2va_pruned_int8_convrot.safetensors 并按 R 刷新后自动解锁',
                         },
                       ]
@@ -435,6 +451,7 @@ export default function StepTwoProduction({
             total={shots.length}
             aspect={aspect}
             mode={mode}
+            dialogueMode={dialogueMode}
             imageEngine={imageEngine}
             viewMode={viewMode}
             batchRunning={batchRunning}
@@ -442,10 +459,13 @@ export default function StepTwoProduction({
             videoWorkflowLoaded={videoWorkflowLoaded}
             h3Ref2vReady={h3Ref2vReady}
             refCount={refImages.length}
+            boundVoiceCount={boundVoiceCount}
+            refImages={refImages}
             cloudVideoConfigured={cloudVideoConfigured}
             cloudKeepAudio={cloudKeepAudio}
             onChangePrompt={(val) => onChangePrompt(shot.uid, val)}
             onChangeVideoPrompt={(val) => onChangeVideoPrompt?.(shot.uid, val)}
+            onChangeDialogue={(val) => onChangeDialogue?.(shot.uid, val)}
             onChangeNarration={(val) => onChangeNarration(shot.uid, val)}
             onChangeMotion={(val) => onChangeMotion(shot.uid, val)}
             onChangeDuration={(val) => onChangeDuration(shot.uid, val)}

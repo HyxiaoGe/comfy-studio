@@ -4,6 +4,7 @@ import {
   ASPECT_RATIOS,
   CUSTOM_CHIPS_KEY,
   DEFAULT_NEGATIVE_PROMPT,
+  HOME_STYLE_OPTIONS,
   MAX_SHOT_COUNT,
   MAX_TARGET_DURATION,
   MIN_SHOT_COUNT,
@@ -98,8 +99,10 @@ export default function App() {
   const [customChips, setCustomChips] = useState(() => loadCustomChips());
   const [saveState, setSaveState] = useState('saved');
 
-  // DeepSeek narration, TTS & compose audio/subtitle options
+  // DeepSeek narration, dialogue mode, TTS & compose audio/subtitle options
   const [narrationStyle, setNarrationStyle] = useState('绘本故事');
+  const [dialogueMode, setDialogueMode] = useState('narration'); // narration | dialogue_en | dialogue_zh
+  const [bindingVoiceKey, setBindingVoiceKey] = useState('');
   const [generatingNarration, setGeneratingNarration] = useState(false);
   const [ttsVoice, setTtsVoice] = useState('Cherry');
   const [generatingTts, setGeneratingTts] = useState(false);
@@ -152,12 +155,14 @@ export default function App() {
   const manualEngineRef = useRef(false);
   const manualVideoProvRef = useRef(false);
   const manualTransitionRef = useRef(false);
+  const manualDialogueRef = useRef(false);
 
   const stateRef = useRef({});
   stateRef.current = {
     projectId,
     title,
     mode,
+    dialogueMode,
     prefix,
     negativePrompt,
     seed,
@@ -176,6 +181,8 @@ export default function App() {
       uid: nextUid(),
       prompt,
       videoPrompt: '',
+      dialogue: '',
+      dialogueLang: '',
       narration,
       ttsFilename: '',
       ttsDuration: 0,
@@ -208,6 +215,7 @@ export default function App() {
       id: cur.projectId || '',
       title: (cur.title || '').trim() || '未命名分镜项目',
       mode: cur.mode || 'storyboard',
+      dialogue_mode: cur.dialogueMode || 'narration',
       prefix: cur.prefix || '',
       negative_prompt: cur.negativePrompt || '',
       seed: Number.isFinite(cur.seed) ? cur.seed : 42,
@@ -218,6 +226,8 @@ export default function App() {
         uid: s.uid,
         prompt: s.prompt,
         videoPrompt: s.videoPrompt || '',
+        dialogue: s.dialogue || '',
+        dialogueLang: s.dialogueLang || '',
         narration: s.narration || '',
         ttsFilename: s.ttsFilename || '',
         ttsDuration: s.ttsDuration || 0,
@@ -323,7 +333,9 @@ export default function App() {
     manualEngineRef.current = false;
     manualVideoProvRef.current = false;
     manualTransitionRef.current = false;
-    setRefImages(Array.isArray(proj.ref_images) ? proj.ref_images : []);
+    manualDialogueRef.current = false;
+    const loadedRefs = Array.isArray(proj.ref_images) ? proj.ref_images : [];
+    setRefImages(loadedRefs);
     const hydrated = (proj.shots || []).map((s, idx) => {
       const m = /^shot_(\d+)$/.exec(s.uid || '');
       if (m) uidRef.current = Math.max(uidRef.current, Number(m[1]) + 1);
@@ -331,6 +343,8 @@ export default function App() {
         uid: s.uid || `shot_${uidRef.current++}`,
         prompt: s.prompt || '',
         videoPrompt: s.videoPrompt || '',
+        dialogue: s.dialogue || '',
+        dialogueLang: s.dialogueLang || s.dialogue_lang || '',
         narration: s.narration || '',
         ttsFilename: s.ttsFilename || '',
         ttsDuration: Number(s.ttsDuration) || 0,
@@ -353,6 +367,16 @@ export default function App() {
       };
     });
     setShots(hydrated);
+    const inferredDm =
+      proj.dialogue_mode && proj.dialogue_mode !== 'narration'
+        ? proj.dialogue_mode
+        : hydrated.some((s) => (s.dialogue || '').trim() && s.dialogueLang === 'zh')
+        ? 'dialogue_zh'
+        : hydrated.some((s) => Boolean((s.dialogue || '').trim())) ||
+          loadedRefs.some((r) => Boolean(r.audioFilename))
+        ? 'dialogue_en'
+        : 'narration';
+    setDialogueMode(inferredDm);
     const hasVidClips = hydrated.some((s) => Boolean(s.videoFilename));
     setTransitionType(hasVidClips || proj.mode === 'video' ? 'fastfade' : 'fade');
     setMode(proj.mode === 'video' ? 'video' : 'storyboard');
@@ -380,6 +404,7 @@ export default function App() {
     const targetMode = source === 'home' ? homeCreationMode : mode;
     const activeRefs = source === 'home' ? [] : stateRef.current.refImages || [];
     const activeStyle = source === 'home' ? homeVisualStyle : stateRef.current.prefix || '';
+    const activeDm = source === 'home' ? 'narration' : dialogueMode || 'narration';
     setGeneratingStoryboard(true);
     try {
       const r = await fetch('/api/storyboard', {
@@ -393,6 +418,7 @@ export default function App() {
           narration_style: narrationStyle,
           mode: targetMode,
           ref_images: activeRefs,
+          dialogue_mode: activeDm,
         }),
       });
       const data = await r.json();
@@ -401,6 +427,11 @@ export default function App() {
       const nextShots = (sb.shots || []).map((s, idx) => ({
         ...buildShot(s.prompt || '', idx, s.narration || ''),
         videoPrompt: s.video_prompt || s.videoPrompt || '',
+        dialogue: s.dialogue || '',
+        dialogueLang:
+          s.dialogue_lang ||
+          s.dialogueLang ||
+          (activeDm === 'dialogue_zh' ? 'zh' : activeDm === 'dialogue_en' ? 'en' : ''),
         motion: s.motion || MOTION_CYCLE[idx % MOTION_CYCLE.length],
         duration: Number(s.duration) || (targetMode === 'video' ? 5 : 4),
       }));
@@ -409,11 +440,14 @@ export default function App() {
       }
       const nextRefs = activeRefs;
       const keepPid = source === 'home' ? '' : stateRef.current.projectId || '';
+      const fallbackPrefix =
+        targetMode === 'video' ? HOME_STYLE_OPTIONS[0].prefix : STYLE_CHIPS[0].prefix;
       const nextState = {
         projectId: keepPid,
         title: sb.title || cleanIdea.slice(0, 18),
         mode: targetMode,
-        prefix: sb.prefix || stateRef.current.prefix || STYLE_CHIPS[0].prefix,
+        dialogueMode: activeDm,
+        prefix: sb.prefix || stateRef.current.prefix || fallbackPrefix,
         negativePrompt: sb.negative_prompt || stateRef.current.negativePrompt || DEFAULT_NEGATIVE_PROMPT,
         seed: stateRef.current.seed || 42,
         aspectValue: stateRef.current.aspectValue || '1344x768',
@@ -421,6 +455,7 @@ export default function App() {
         refImages: nextRefs,
       };
       setMode(targetMode);
+      setDialogueMode(activeDm);
       setRefImages(nextRefs);
       if (!keepPid) setProjectId(null);
       setComposeState((prev) => ({ ...prev, visible: false, videoUrl: '' }));
@@ -447,6 +482,7 @@ export default function App() {
     aiShotCount,
     aiTargetDuration,
     buildShot,
+    dialogueMode,
     fetchLists,
     homeCreationMode,
     homeVisualStyle,
@@ -780,9 +816,12 @@ export default function App() {
     const { targetUid = null, onlyMissing = false, silentNoCandidate = false } = opts;
 
     const curShots = stateRef.current.shots || [];
+    const h3NativeSpeech = mode === 'video' && videoProvider !== 'bailian';
     const candidates = curShots.filter((s) => {
       if (targetUid && s.uid !== targetUid) return false;
       if (!(s.narration || '').trim()) return false;
+      // 当镜头含角色原声台词且使用本地 H3 音画直出时，默认跳过 TTS 旁白以免盖过角色原声，仅保留中文字幕烧录
+      if (!targetUid && h3NativeSpeech && (s.dialogue || '').trim()) return false;
       if (onlyMissing && s.ttsFilename) return false;
       return true;
     });
@@ -1044,7 +1083,12 @@ export default function App() {
   const handleRunVideoBatch = async ({ onlyMissing = false, overrideShots = null } = {}) => {
     const curShots = overrideShots || stateRef.current.shots || [];
     const activeShots = curShots.filter(
-      (s) => (s.prompt.trim().length > 0 || Boolean(s.filename)) && (!onlyMissing || !s.videoFilename)
+      (s) =>
+        (s.prompt.trim().length > 0 ||
+          (s.videoPrompt || '').trim().length > 0 ||
+          (s.dialogue || '').trim().length > 0 ||
+          Boolean(s.filename)) &&
+        (!onlyMissing || !s.videoFilename)
     );
     if (!activeShots.length) {
       pushToast(onlyMissing ? '所有分镜视频均已就绪' : '请至少填写一个分镜提示词', 'info');
@@ -1077,6 +1121,7 @@ export default function App() {
           : videoProvider === 'local_r2v' && health?.h3_ref2v_ready && refImages.length > 0
           ? 'local_r2v'
           : 'local';
+      const fallbackLang = dialogueMode === 'dialogue_zh' ? 'zh' : 'en';
       const r = await fetch('/api/generate-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1094,6 +1139,8 @@ export default function App() {
             uid: s.uid,
             prompt: s.prompt.trim(),
             video_prompt: (s.videoPrompt || '').trim(),
+            dialogue: (s.dialogue || '').trim(),
+            dialogue_lang: s.dialogueLang || fallbackLang,
             motion: s.motion || '',
             duration: Math.max(3, Math.min(10, Number(s.duration) || 5)),
             first_frame_filename: activeProvider === 'local_r2v' ? '' : s.filename || '',
@@ -1122,7 +1169,13 @@ export default function App() {
 
   const handleProduceAll = async ({ onlyMissingImages = true } = {}) => {
     let latestShots = stateRef.current.shots || [];
-    const missingTts = latestShots.filter((s) => (s.narration || '').trim() && !s.ttsFilename);
+    const h3NativeSpeech = mode === 'video' && videoProvider !== 'bailian';
+    const missingTts = latestShots.filter(
+      (s) =>
+        (s.narration || '').trim() &&
+        !s.ttsFilename &&
+        !(h3NativeSpeech && (s.dialogue || '').trim())
+    );
     if (missingTts.length > 0) {
       if (!health?.tts_configured) {
         pushToast('未配置 TTS Key，已跳过自动配音并继续生成画面', 'info');
@@ -1255,8 +1308,9 @@ export default function App() {
     if (!target) return;
     const prompt = (target.prompt || '').trim();
     const videoPrompt = (target.videoPrompt || '').trim();
+    const dialogue = (target.dialogue || '').trim();
     const ff = useFirstFrame && target.filename ? target.filename : '';
-    if (!prompt && !videoPrompt && !ff) {
+    if (!prompt && !videoPrompt && !dialogue && !ff) {
       setShots((prev) =>
         prev.map((s) =>
           s.uid === uid ? { ...s, videoStatus: 'error', videoError: '请先填写这一镜的场景或动作描述' } : s
@@ -1285,6 +1339,7 @@ export default function App() {
         ? 'local_r2v'
         : 'local');
     const effFirstFrame = activeProvider === 'local_r2v' ? '' : ff;
+    const fallbackLang = dialogueMode === 'dialogue_zh' ? 'zh' : 'en';
 
     setShots((prev) =>
       prev.map((s) =>
@@ -1311,6 +1366,8 @@ export default function App() {
               uid,
               prompt,
               video_prompt: videoPrompt,
+              dialogue,
+              dialogue_lang: target.dialogueLang || fallbackLang,
               motion: target.motion || '',
               duration: Math.max(3, Math.min(10, Number(target.duration) || 5)),
               first_frame_filename: effFirstFrame,
@@ -1580,7 +1637,8 @@ export default function App() {
       projectId: '',
       title: isVid ? '新建音画短片' : '新建分镜项目',
       mode: homeCreationMode,
-      prefix: STYLE_CHIPS[0].prefix,
+      dialogueMode: 'narration',
+      prefix: isVid ? HOME_STYLE_OPTIONS[0].prefix : STYLE_CHIPS[0].prefix,
       negativePrompt: DEFAULT_NEGATIVE_PROMPT,
       seed,
       aspectValue,
@@ -1588,6 +1646,8 @@ export default function App() {
       refImages: [],
     };
     setMode(homeCreationMode);
+    setDialogueMode('narration');
+    manualDialogueRef.current = false;
     setRefImages([]);
     setProjectId(null);
     setTitle(nextState.title);
@@ -1649,6 +1709,24 @@ export default function App() {
     scheduleSave();
   };
 
+  const updateShotDialogue = (uid, val) => {
+    const clean = val || '';
+    const langHint = dialogueMode === 'dialogue_zh' ? 'zh' : 'en';
+    setShots((prev) =>
+      prev.map((s) =>
+        s.uid === uid
+          ? {
+              ...s,
+              dialogue: clean,
+              dialogueLang: s.dialogueLang || langHint,
+              ...(clean.trim() && mode === 'video' ? { ttsFilename: '', ttsDuration: 0 } : {}),
+            }
+          : s
+      )
+    );
+    scheduleSave();
+  };
+
   const updateShotNarration = (uid, val) => {
     setShots((prev) =>
       prev.map((s) =>
@@ -1704,6 +1782,8 @@ export default function App() {
       const clone = {
         ...buildShot(shot.prompt, idx + 1, shot.narration || ''),
         videoPrompt: shot.videoPrompt || '',
+        dialogue: shot.dialogue || '',
+        dialogueLang: shot.dialogueLang || '',
         motion: shot.motion || MOTION_CYCLE[(idx + 1) % MOTION_CYCLE.length],
         duration: shot.duration || 4,
       };
@@ -1771,6 +1851,71 @@ export default function App() {
 
   const handleRemoveRefImage = (idOrIdx) => {
     setRefImages((prev) => prev.filter((item, idx) => item.id !== idOrIdx && idx !== idOrIdx));
+    scheduleSave();
+  };
+
+  const handleBindRefVoice = async (idOrIdx, file, { start = 0, duration = 10 } = {}) => {
+    const key = String(idOrIdx);
+    setBindingVoiceKey(key);
+    try {
+      const buf = await file.arrayBuffer();
+      const qs = new URLSearchParams({
+        start: String(Math.max(0, Number(start) || 0)),
+        duration: String(Math.max(2, Math.min(25, Number(duration) || 10))),
+        denoise: '1',
+      });
+      const r = await fetch(`/api/extract-ref-voice?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Filename': encodeURIComponent(file.name),
+        },
+        body: buf,
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+
+      const curRefs = stateRef.current.refImages || [];
+      let roleLabel = '角色';
+      const nextRefs = curRefs.map((item, idx) => {
+        if (item.id === idOrIdx || idx === idOrIdx) {
+          roleLabel = item.name || `角色${idx + 1}`;
+          return {
+            ...item,
+            audioFilename: data.filename,
+            audioDuration: data.duration || 0,
+          };
+        }
+        return item;
+      });
+      const nextDm =
+        !manualDialogueRef.current && stateRef.current.dialogueMode === 'narration'
+          ? 'dialogue_en'
+          : stateRef.current.dialogueMode || 'narration';
+      stateRef.current = { ...stateRef.current, refImages: nextRefs, dialogueMode: nextDm };
+      setRefImages(nextRefs);
+      if (nextDm !== dialogueMode) setDialogueMode(nextDm);
+      if (mode === 'video' && health?.h3_ref2v_ready) {
+        manualVideoProvRef.current = false;
+        setVideoProvider('local_r2v');
+      }
+      await saveProjectNow({ ...stateRef.current, refImages: nextRefs, dialogueMode: nextDm });
+      pushToast(`已绑定「${roleLabel}」原声样本（${data.duration}s，已做人声降噪）`, 'success');
+    } catch (e) {
+      pushToast(`绑定角色原声失败：${e.message}`, 'error');
+    } finally {
+      setBindingVoiceKey('');
+    }
+  };
+
+  const handleClearRefVoice = (idOrIdx) => {
+    setRefImages((prev) =>
+      prev.map((item, idx) =>
+        item.id === idOrIdx || idx === idOrIdx
+          ? { ...item, audioFilename: '', audioDuration: 0 }
+          : item
+      )
+    );
     scheduleSave();
   };
 
@@ -1913,11 +2058,18 @@ export default function App() {
               }}
               narrationStyle={narrationStyle}
               onNarrationStyleChange={setNarrationStyle}
+              dialogueMode={dialogueMode}
+              onDialogueModeChange={(val) => {
+                manualDialogueRef.current = true;
+                setDialogueMode(val);
+                scheduleSave();
+              }}
               generatingNarration={generatingNarration}
               onGenerateNarration={handleGenerateNarration}
               shots={shots}
               onAddShot={addShot}
               onChangeShotPrompt={updateShotPrompt}
+              onChangeShotDialogue={updateShotDialogue}
               onChangeShotNarration={updateShotNarration}
               onChangeAllNarrations={updateAllNarrations}
               onMoveShotUp={moveShotUp}
@@ -1929,6 +2081,9 @@ export default function App() {
               onUploadRefImage={handleUploadRefImage}
               onRenameRefImage={handleRenameRefImage}
               onRemoveRefImage={handleRemoveRefImage}
+              onBindRefVoice={handleBindRefVoice}
+              onClearRefVoice={handleClearRefVoice}
+              bindingVoiceKey={bindingVoiceKey}
               kontextReady={Boolean(health?.kontext_ready)}
               h3Ref2vReady={Boolean(health?.h3_ref2v_ready)}
             />
@@ -1937,6 +2092,7 @@ export default function App() {
               shots={shots}
               aspect={aspect}
               mode={mode}
+              dialogueMode={dialogueMode}
               viewMode={viewMode}
               onViewModeChange={setViewMode}
               ttsVoice={ttsVoice}
@@ -1958,6 +2114,7 @@ export default function App() {
               onAddShot={addShot}
               onChangePrompt={updateShotPrompt}
               onChangeVideoPrompt={updateShotVideoPrompt}
+              onChangeDialogue={updateShotDialogue}
               onChangeNarration={updateShotNarration}
               onChangeMotion={updateShotMotion}
               onChangeDuration={updateShotDuration}

@@ -14,17 +14,22 @@ import {
   FileText,
   LayoutList,
   Loader2,
+  Mic,
+  Play,
   Plus,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   UserCheck,
+  Volume2,
   Wand2,
   X,
 } from 'lucide-react';
 import {
   ASPECT_RATIOS,
   CREATION_MODES,
+  DIALOGUE_MODES,
   IDEA_SUGGESTIONS,
   NARRATION_STYLES,
   STYLE_CHIPS,
@@ -42,6 +47,9 @@ function ScriptShotCard({
   index,
   total,
   isVideoMode = false,
+  dialogueMode = 'narration',
+  refImages = [],
+  onChangeDialogue,
   onChangeNarration,
   onChangePrompt,
   onMoveUp,
@@ -51,6 +59,9 @@ function ScriptShotCard({
 }) {
   const tags = splitPromptTags(shot.prompt);
   const charCount = (shot.narration || '').trim().length;
+  const hasDialogueMode = dialogueMode !== 'narration' || Boolean((shot.dialogue || '').trim());
+  const role1 = refImages[0]?.name || '老白';
+  const role2 = refImages[1]?.name || '小粉';
 
   return (
     <article
@@ -108,25 +119,58 @@ function ScriptShotCard({
         </div>
       </div>
 
-      {/* Equal-height alignment between Chinese Narration and English Prompt */}
-      <div className="flex-1 grid grid-cols-1 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] gap-3.5 items-stretch">
-        <div className="flex flex-col gap-1.5 h-full">
-          <div className="flex items-center justify-between shrink-0">
-            <label className="text-[11px] font-medium text-indigo-300">
-              中文旁白 / 字幕文案
-            </label>
-            <span className="text-[10px] text-slate-500 tabular-nums">
-              {charCount > 0 ? `${charCount} 字` : '待填写'}
-            </span>
-          </div>
-          <div className="flex-1 flex flex-col rounded-xl border border-indigo-500/25 focus-within:border-indigo-400 bg-[#0c121e]/90 focus-within:bg-[#0c121e] transition-colors">
-            <AutoGrowTextarea
-              minHeight={44}
-              value={shot.narration || ''}
-              onChange={(e) => onChangeNarration(e.target.value)}
-              placeholder="填写这一镜的口语化中文旁白…"
-              className="w-full flex-1 bg-transparent px-3 py-2 text-[13.5px] text-slate-100 placeholder-slate-500 focus:outline-none leading-relaxed"
-            />
+      {/* Equal-height alignment between Dialogue/Subtitles and English Prompt */}
+      <div className="flex-1 grid grid-cols-1 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.2fr)] gap-3.5 items-stretch">
+        <div className="flex flex-col gap-2.5 h-full">
+          {hasDialogueMode && onChangeDialogue ? (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between shrink-0">
+                <label className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+                  <Mic className="w-3 h-3 text-emerald-400" />
+                  <span>角色原声口型台词（H3 克隆直出）</span>
+                </label>
+                <span className="text-[10px] text-emerald-400/80">
+                  {dialogueMode === 'dialogue_zh' ? '中文对白' : '英文对白'}
+                </span>
+              </div>
+              <div className="rounded-xl border border-emerald-500/30 focus-within:border-emerald-400 bg-emerald-950/15 transition-colors">
+                <AutoGrowTextarea
+                  minHeight={42}
+                  value={shot.dialogue || ''}
+                  onChange={(e) => onChangeDialogue(e.target.value)}
+                  placeholder={
+                    dialogueMode === 'dialogue_zh'
+                      ? `[Character 1]: ${role2}，你看这面糊的摊法！（留空则本镜无对白）`
+                      : `[Character 1]: Jesse, look at the batter consistency!（支持用 | 分隔双人接话）`
+                  }
+                  className="w-full bg-transparent px-3 py-2 text-[13px] text-emerald-50 placeholder-slate-500 focus:outline-none leading-relaxed"
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex-1 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between shrink-0">
+              <label className="text-[11px] font-medium text-indigo-300">
+                {hasDialogueMode ? '中文字幕文案（烧录底部字幕，免 TTS 撞音）' : '中文旁白 / 字幕文案'}
+              </label>
+              <span className="text-[10px] text-slate-500 tabular-nums">
+                {charCount > 0 ? `${charCount} 字` : '待填写'}
+              </span>
+            </div>
+            <div className="flex-1 flex flex-col rounded-xl border border-indigo-500/25 focus-within:border-indigo-400 bg-[#0c121e]/90 focus-within:bg-[#0c121e] transition-colors">
+              <AutoGrowTextarea
+                minHeight={44}
+                value={shot.narration || ''}
+                onChange={(e) => onChangeNarration(e.target.value)}
+                placeholder={
+                  hasDialogueMode
+                    ? `填写对应台词的精炼中文字幕（如：${role1}盯着面糊感叹工艺精妙）…`
+                    : '填写这一镜的口语化中文旁白…'
+                }
+                className="w-full flex-1 bg-transparent px-3 py-2 text-[13.5px] text-slate-100 placeholder-slate-500 focus:outline-none leading-relaxed"
+              />
+            </div>
           </div>
         </div>
 
@@ -181,11 +225,14 @@ export default function StepOneScript({
   onNegativeChange,
   narrationStyle,
   onNarrationStyleChange,
+  dialogueMode = 'narration',
+  onDialogueModeChange,
   generatingNarration,
   onGenerateNarration,
   shots,
   onAddShot,
   onChangeShotPrompt,
+  onChangeShotDialogue,
   onChangeShotNarration,
   onChangeAllNarrations,
   onMoveShotUp,
@@ -197,10 +244,19 @@ export default function StepOneScript({
   onUploadRefImage,
   onRenameRefImage,
   onRemoveRefImage,
+  onBindRefVoice,
+  onClearRefVoice,
+  bindingVoiceKey = '',
   kontextReady = false,
   h3Ref2vReady = false,
 }) {
   const refInputRef = useRef(null);
+  const voiceInputRef = useRef(null);
+  const voiceTargetRef = useRef(null);
+  const voiceAudioRef = useRef(null);
+  const [playingVoiceKey, setPlayingVoiceKey] = useState('');
+  const [sliceStart, setSliceStart] = useState(0);
+  const [sliceDuration, setSliceDuration] = useState(10);
   const [chipName, setChipName] = useState('');
   const [viewMode, setViewMode] = useState(() => (shots.length >= 8 ? 'outline' : 'detail'));
   const [activeIndex, setActiveIndex] = useState(0);
@@ -222,6 +278,34 @@ export default function StepOneScript({
       setViewMode(shots.length >= 8 ? 'outline' : 'detail');
     }
   }, [shots.length]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceAudioRef.current) {
+        voiceAudioRef.current.pause();
+        voiceAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  const togglePlayRefVoice = (key, filename) => {
+    if (!filename) return;
+    if (playingVoiceKey === key && voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current.currentTime = 0;
+      setPlayingVoiceKey('');
+      return;
+    }
+    if (voiceAudioRef.current) voiceAudioRef.current.pause();
+    const audio = new Audio(`/audio/${encodeURIComponent(filename)}`);
+    voiceAudioRef.current = audio;
+    audio.onended = () => setPlayingVoiceKey('');
+    audio.onerror = () => setPlayingVoiceKey('');
+    audio
+      .play()
+      .then(() => setPlayingVoiceKey(key))
+      .catch(() => setPlayingVoiceKey(''));
+  };
 
   useEffect(() => {
     if (activeIndex >= shots.length && shots.length > 0) {
@@ -414,6 +498,25 @@ export default function StepOneScript({
             ))}
           </div>
 
+          {onDialogueModeChange ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-300">人声与台词编排</span>
+                <span className="text-[10px] text-slate-500">
+                  {dialogueMode === 'narration' ? 'TTS 画外音' : 'H3 原声克隆对口型'}
+                </span>
+              </div>
+              <SegmentedControl
+                fullWidth
+                size="xs"
+                variant="subtle"
+                value={dialogueMode}
+                onChange={onDialogueModeChange}
+                options={DIALOGUE_MODES}
+              />
+            </div>
+          ) : null}
+
           <StoryScopeControl
             planMode={storyPlanMode}
             onPlanModeChange={onStoryPlanModeChange}
@@ -571,49 +674,173 @@ export default function StepOneScript({
             }}
           />
 
+          <input
+            ref={voiceInputRef}
+            type="file"
+            accept=".wav,.mp3,.m4a,.ogg,.flac,.mp4,.mov,.mkv,.webm"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              const target = voiceTargetRef.current;
+              if (file && target !== null && target !== undefined) {
+                onBindRefVoice?.(target, file, { start: sliceStart, duration: sliceDuration });
+              }
+              voiceTargetRef.current = null;
+              e.target.value = '';
+            }}
+          />
+
           {refImages.length > 0 ? (
-            <div className="grid grid-cols-3 gap-2">
-              {refImages.map((ref, idx) => (
-                <div
-                  key={ref.id || ref.filename || idx}
-                  className="group relative rounded-lg border border-slate-700/80 bg-[#090d14] overflow-hidden flex flex-col"
-                >
-                  <div className="relative aspect-square overflow-hidden bg-black">
-                    <img
-                      src={`/results/${encodeURIComponent(ref.filename)}`}
-                      alt={ref.name || `角色${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute top-1 left-1 rounded bg-slate-950/85 border border-emerald-500/35 px-1 py-0.2 text-[9px] font-mono text-emerald-300">
-                      #{idx + 1}
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    value={ref.name || ''}
-                    onChange={(e) => onRenameRefImage?.(ref.id || idx, e.target.value)}
-                    placeholder={`角色${idx + 1}（如：老白）`}
-                    className="w-full bg-[#0c121e] px-1.5 py-1 text-[10px] text-slate-200 text-center border-t border-slate-800 focus:outline-none focus:text-white"
-                  />
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 gap-2">
+                {refImages.map((ref, idx) => {
+                  const key = String(ref.id || idx);
+                  const isBinding = bindingVoiceKey === key;
+                  const isPlaying = playingVoiceKey === key;
+                  return (
+                    <div
+                      key={ref.id || ref.filename || idx}
+                      className="group relative rounded-lg border border-slate-700/80 bg-[#090d14] overflow-hidden flex flex-col"
+                    >
+                      <div className="relative aspect-square overflow-hidden bg-black">
+                        <img
+                          src={`/results/${encodeURIComponent(ref.filename)}`}
+                          alt={ref.name || `角色${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute top-1 left-1 rounded bg-slate-950/85 border border-emerald-500/35 px-1 py-0.2 text-[9px] font-mono text-emerald-300">
+                          #{idx + 1}
+                        </span>
+                        {ref.audioFilename ? (
+                          <span
+                            title="已绑定角色参考原声"
+                            className="absolute bottom-1 right-1 rounded bg-emerald-950/90 border border-emerald-400/45 px-1 py-0.2 text-[9px] text-emerald-200 inline-flex items-center gap-0.5"
+                          >
+                            <Volume2 className="w-2.5 h-2.5 text-emerald-300" />
+                            <span>原声</span>
+                          </span>
+                        ) : null}
+                      </div>
+                      <input
+                        type="text"
+                        value={ref.name || ''}
+                        onChange={(e) => onRenameRefImage?.(ref.id || idx, e.target.value)}
+                        placeholder={`角色${idx + 1}（如：老白）`}
+                        className="w-full bg-[#0c121e] px-1.5 py-1 text-[10px] text-slate-200 text-center border-t border-slate-800 focus:outline-none focus:text-white"
+                      />
+                      {onBindRefVoice ? (
+                        ref.audioFilename ? (
+                          <div className="flex items-center justify-between gap-0.5 bg-emerald-950/35 border-t border-emerald-500/25 px-1.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => togglePlayRefVoice(key, ref.audioFilename)}
+                              title="试听已截取降噪的角色原声样本"
+                              className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-200 hover:text-white truncate cursor-pointer"
+                            >
+                              {isPlaying ? (
+                                <Square className="w-2.5 h-2.5 fill-current text-emerald-300 shrink-0" />
+                              ) : (
+                                <Play className="w-2.5 h-2.5 fill-current text-emerald-300 shrink-0" />
+                              )}
+                              <span className="tabular-nums">
+                                {ref.audioDuration ? `${ref.audioDuration}s` : '试听'}
+                              </span>
+                            </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  voiceTargetRef.current = ref.id || idx;
+                                  voiceInputRef.current?.click();
+                                }}
+                                title="重新上传替换原声"
+                                className="rounded p-0.5 text-emerald-300/80 hover:text-white cursor-pointer"
+                              >
+                                <Upload className="w-2.5 h-2.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onClearRefVoice?.(ref.id || idx)}
+                                title="解绑该角色原声"
+                                className="rounded p-0.5 text-slate-400 hover:text-rose-300 cursor-pointer"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(bindingVoiceKey)}
+                            onClick={() => {
+                              voiceTargetRef.current = ref.id || idx;
+                              voiceInputRef.current?.click();
+                            }}
+                            title="上传 5~15 秒单人干声音频或视频片段，自动降噪提取为 H3 角色原声"
+                            className="w-full inline-flex items-center justify-center gap-1 bg-[#090d14] hover:bg-indigo-500/15 border-t border-slate-800 py-1 text-[10px] text-slate-400 hover:text-indigo-200 disabled:opacity-45 transition-colors cursor-pointer"
+                          >
+                            {isBinding ? (
+                              <>
+                                <Loader2 className="w-2.5 h-2.5 animate-spin text-indigo-400" />
+                                <span>降噪截取…</span>
+                              </>
+                            ) : (
+                              <>
+                                <Mic className="w-2.5 h-2.5 text-indigo-400" />
+                                <span>绑原声</span>
+                              </>
+                            )}
+                          </button>
+                        )
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRefImage?.(ref.id || idx)}
+                        title="移除参考图"
+                        className="opacity-0 group-hover:opacity-100 absolute top-1 right-1 rounded-full bg-slate-950/85 border border-white/15 p-0.5 text-slate-300 hover:text-rose-300 cursor-pointer transition-opacity"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+                {refImages.length < 3 ? (
                   <button
                     type="button"
-                    onClick={() => onRemoveRefImage?.(ref.id || idx)}
-                    title="移除参考图"
-                    className="opacity-0 group-hover:opacity-100 absolute top-1 right-1 rounded-full bg-slate-950/85 border border-white/15 p-0.5 text-slate-300 hover:text-rose-300 cursor-pointer transition-opacity"
+                    onClick={() => refInputRef.current?.click()}
+                    className="aspect-square rounded-lg border border-dashed border-slate-700/80 hover:border-emerald-500/60 bg-[#090d14]/60 flex flex-col items-center justify-center gap-1 text-[10px] text-slate-400 hover:text-emerald-300 transition-colors cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>再传一张</span>
                   </button>
+                ) : null}
+              </div>
+
+              {onBindRefVoice ? (
+                <div className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-800/90 bg-[#090d14]/80 px-2 py-1 text-[10px] text-slate-400">
+                  <span>原声切片：从第</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={sliceStart}
+                    onChange={(e) => setSliceStart(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-12 rounded border border-slate-700/80 bg-[#0c121e] px-1 py-0.5 text-center tabular-nums text-slate-200 focus:outline-none focus:border-indigo-500"
+                  />
+                  <span>秒起截</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={20}
+                    step={1}
+                    value={sliceDuration}
+                    onChange={(e) =>
+                      setSliceDuration(Math.max(3, Math.min(20, Number(e.target.value) || 10)))
+                    }
+                    className="w-10 rounded border border-slate-700/80 bg-[#0c121e] px-1 py-0.5 text-center tabular-nums text-slate-200 focus:outline-none focus:border-indigo-500"
+                  />
+                  <span>秒 · 支持音/视频自动降噪</span>
                 </div>
-              ))}
-              {refImages.length < 3 ? (
-                <button
-                  type="button"
-                  onClick={() => refInputRef.current?.click()}
-                  className="aspect-square rounded-lg border border-dashed border-slate-700/80 hover:border-emerald-500/60 bg-[#090d14]/60 flex flex-col items-center justify-center gap-1 text-[10px] text-slate-400 hover:text-emerald-300 transition-colors cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>再传一张</span>
-                </button>
               ) : null}
             </div>
           ) : (
@@ -856,6 +1083,9 @@ export default function StepOneScript({
                     index={safeIndex}
                     total={shots.length}
                     isVideoMode={mode === 'video'}
+                    dialogueMode={dialogueMode}
+                    refImages={refImages}
+                    onChangeDialogue={(val) => onChangeShotDialogue?.(activeShot.uid, val)}
                     onChangeNarration={(val) => onChangeShotNarration(activeShot.uid, val)}
                     onChangePrompt={(val) => onChangeShotPrompt(activeShot.uid, val)}
                     onMoveUp={() => {

@@ -53,6 +53,7 @@ export default function ShotCard({
   total,
   aspect,
   mode,
+  dialogueMode = 'narration',
   imageEngine = 'sdxl',
   viewMode = 'list',
   batchRunning,
@@ -60,10 +61,13 @@ export default function ShotCard({
   videoWorkflowLoaded = false,
   h3Ref2vReady = false,
   refCount = 0,
+  boundVoiceCount = 0,
+  refImages = [],
   cloudVideoConfigured = false,
   cloudKeepAudio = false,
   onChangePrompt,
   onChangeVideoPrompt,
+  onChangeDialogue,
   onChangeNarration,
   onChangeMotion,
   onChangeDuration,
@@ -499,12 +503,45 @@ export default function ShotCard({
           </div>
         </div>
 
+        {/* Optional Native Character Dialogue (H3 Ref2VA Voice Cloning & Lip-Sync) */}
+        {onChangeDialogue &&
+        (Boolean((shot.dialogue || '').trim()) ||
+          (mode === 'video' && (dialogueMode !== 'narration' || boundVoiceCount > 0))) ? (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-2.5 space-y-1.5 focus-within:border-emerald-400 transition-colors">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                <span>角色原声口型台词（H3 Ref2VA 原声直出）</span>
+              </span>
+              <span className="text-[10px] text-emerald-300/80">
+                {boundVoiceCount > 0 ? `已绑 ${boundVoiceCount} 角色原声` : '原生口型对白'}
+              </span>
+            </div>
+            <AutoGrowTextarea
+              minHeight={38}
+              value={shot.dialogue || ''}
+              onChange={(e) => onChangeDialogue(e.target.value)}
+              placeholder={`填写本镜开口台词，如：[Character 1]: Jesse, look at the batter!（留空则本镜仅保留环境音与表情）`}
+              className="w-full bg-transparent text-[13px] text-emerald-50 placeholder-slate-500 focus:outline-none leading-relaxed"
+            />
+          </div>
+        ) : null}
+
         {/* Primary: Chinese Narration + TTS Audition */}
         <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-2.5 space-y-2 focus-within:border-indigo-400 transition-colors">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-300">
               <Captions className="w-3.5 h-3.5" />
-              <span>中文旁白 / 字幕文案</span>
+              <span>
+                {(shot.dialogue || '').trim() && mode === 'video'
+                  ? '中文字幕文案（随原声烧录底部字幕）'
+                  : '中文旁白 / 字幕文案'}
+              </span>
+              {(shot.dialogue || '').trim() && mode === 'video' && !shot.ttsFilename ? (
+                <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.2 text-[10px] font-normal text-emerald-300">
+                  免 TTS 撞音
+                </span>
+              ) : null}
             </span>
             <div className="flex items-center gap-1.5">
               {shot.ttsFilename ? (

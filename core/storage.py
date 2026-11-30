@@ -117,6 +117,10 @@ class StudioStorage:
             self._conn.execute(
                 "ALTER TABLE projects ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]'"
             )
+        if "dialogue_mode" not in pcols:
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN dialogue_mode TEXT NOT NULL DEFAULT 'narration'"
+            )
         self._conn.commit()
 
     def close(self):
@@ -163,10 +167,12 @@ class StudioStorage:
         ref_images = _json_loads(row["refs_json"], []) if "refs_json" in keys else []
         if not isinstance(ref_images, list):
             ref_images = []
+        dialogue_mode = (row["dialogue_mode"] if "dialogue_mode" in keys else "") or "narration"
         return {
             "id": row["id"],
             "title": row["title"],
             "mode": row["mode"],
+            "dialogue_mode": dialogue_mode,
             "prefix": row["prefix"],
             "negative_prompt": row["negative_prompt"],
             "seed": row["seed"],
@@ -183,6 +189,8 @@ class StudioStorage:
         pid = (data.get("id") or "").strip() or f"proj_{uuid.uuid4().hex[:10]}"
         title = (data.get("title") or "").strip() or "未命名分镜项目"
         mode = (data.get("mode") or "storyboard").strip() or "storyboard"
+        raw_dm = (data.get("dialogue_mode") or "narration").strip()
+        dialogue_mode = raw_dm if raw_dm in ("narration", "dialogue_en", "dialogue_zh") else "narration"
         prefix = data.get("prefix") if isinstance(data.get("prefix"), str) else ""
         negative = data.get("negative_prompt") if isinstance(data.get("negative_prompt"), str) else ""
         seed = data.get("seed")
@@ -205,12 +213,13 @@ class StudioStorage:
             self._conn.execute(
                 """
                 INSERT INTO projects (
-                    id, title, mode, prefix, negative_prompt, seed,
+                    id, title, mode, dialogue_mode, prefix, negative_prompt, seed,
                     width, height, shots_json, refs_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     mode = excluded.mode,
+                    dialogue_mode = excluded.dialogue_mode,
                     prefix = excluded.prefix,
                     negative_prompt = excluded.negative_prompt,
                     seed = excluded.seed,
@@ -221,7 +230,7 @@ class StudioStorage:
                     updated_at = excluded.updated_at
                 """,
                 (
-                    pid, title, mode, prefix, negative, seed,
+                    pid, title, mode, dialogue_mode, prefix, negative, seed,
                     width, height, _json_dumps(shots), _json_dumps(ref_images), created_at, now,
                 ),
             )
