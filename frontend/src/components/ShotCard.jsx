@@ -47,6 +47,25 @@ const STATUS_STYLE = {
   error: { label: '失败', cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' },
 };
 
+function resolvePreviewSubtitle(narration, currentTime = 0, totalDuration = 5) {
+  const raw = (narration || '').trim();
+  if (!raw) return '';
+  const parts = raw
+    .split(/\s*(?:\/|\|)\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return raw;
+  const dur = Math.max(1, Number(totalDuration) || 5);
+  const weights = parts.map((p) => Math.max(4, p.length));
+  const wSum = weights.reduce((a, b) => a + b, 0);
+  let acc = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    acc += dur * (weights[i] / wSum);
+    if (currentTime <= acc || i === parts.length - 1) return parts[i];
+  }
+  return parts[0];
+}
+
 export default function ShotCard({
   shot,
   index,
@@ -87,6 +106,8 @@ export default function ShotCard({
   const imgInputRef = useRef(null);
   const audioRef = useRef(null);
   const [playingAudio, setPlayingAudio] = useState(false);
+  const [vidTime, setVidTime] = useState(0);
+  const [vidDur, setVidDur] = useState(0);
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [videoPromptExpanded, setVideoPromptExpanded] = useState(false);
 
@@ -96,6 +117,13 @@ export default function ShotCard({
   const hasImage = Boolean(shot.filename);
   const hasVideo = Boolean(shot.videoFilename);
   const showingVideo = hasVideo && (shot.useVideo !== false || !hasImage);
+  const previewSubText = showingVideo
+    ? resolvePreviewSubtitle(
+        shot.narration,
+        vidTime,
+        vidDur || shot.videoDuration || shot.duration || 5
+      )
+    : '';
   const statusInfo = showingVideo
     ? { label: 'AI 视频', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40' }
     : STATUS_STYLE[shot.status] || STATUS_STYLE.idle;
@@ -156,15 +184,26 @@ export default function ShotCard({
           style={{ aspectRatio: `${aspect.width} / ${aspect.height}` }}
         >
           {showingVideo ? (
-            <video
-              key={videoSrc}
-              src={videoSrc}
-              controls
-              loop
-              playsInline
-              preload="metadata"
-              className="w-full h-full object-cover bg-black"
-            />
+            <>
+              <video
+                key={videoSrc}
+                src={videoSrc}
+                controls
+                loop
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(e) => setVidDur(e.currentTarget.duration || 0)}
+                onTimeUpdate={(e) => setVidTime(e.currentTarget.currentTime || 0)}
+                className="w-full h-full object-cover bg-black"
+              />
+              {previewSubText ? (
+                <div className="pointer-events-none absolute inset-x-2 bottom-7 flex justify-center">
+                  <span className="max-w-[94%] rounded bg-black/75 px-1.5 py-0.5 text-center text-[10.5px] leading-snug text-white shadow">
+                    {previewSubText}
+                  </span>
+                </div>
+              ) : null}
+            </>
           ) : shot.filename ? (
             <>
               <img
@@ -327,8 +366,17 @@ export default function ShotCard({
               loop
               playsInline
               preload="metadata"
+              onLoadedMetadata={(e) => setVidDur(e.currentTarget.duration || 0)}
+              onTimeUpdate={(e) => setVidTime(e.currentTarget.currentTime || 0)}
               className="w-full h-full object-cover bg-black"
             />
+            {previewSubText ? (
+              <div className="pointer-events-none absolute inset-x-2 bottom-7 flex justify-center">
+                <span className="max-w-[94%] rounded bg-black/75 px-1.5 py-0.5 text-center text-[10.5px] leading-snug text-white shadow">
+                  {previewSubText}
+                </span>
+              </div>
+            ) : null}
             <div className="absolute top-2 left-2 flex items-center gap-1 pointer-events-none">
               <span className="rounded-md bg-indigo-950/85 border border-indigo-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
                 {shot.videoMode === 'r2v'
