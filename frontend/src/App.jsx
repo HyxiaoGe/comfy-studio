@@ -1804,8 +1804,8 @@ export default function App() {
   };
 
   const handleUploadRefImage = async (file) => {
-    if (refImages.length >= 3) {
-      pushToast('最多上传 3 张角色参考图', 'info');
+    if (refImages.length >= 5) {
+      pushToast('最多上传 5 张角色参考图', 'info');
       return;
     }
     try {

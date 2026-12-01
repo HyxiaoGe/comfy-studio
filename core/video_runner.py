@@ -626,16 +626,23 @@ def build_video_prompt(
                     else "in a clear natural conversational voice"
                 )
                 if others:
-                    watch_verb = "remains" if len(others) == 1 else "remain"
+                    passive_others = [
+                        n for n in others if f"<subject {n}>" not in (act_subj or "").lower()
+                    ]
                     if t_idx == 0:
                         gesture_desc = (
                             "gestures animatedly with one hand and intense facial energy"
                             if is_exclaim
                             else "tilts their head slightly with a restrained open-palm gesture"
                         )
-                        body_cue = (
-                            f"{gesture_desc} while {others_str} {watch_verb} relaxed with hands down watching quietly (never pointing simultaneously)"
-                        )
+                        if passive_others:
+                            p_str = _join_tag_list([f"<Subject {n}>" for n in passive_others])
+                            watch_verb = "remains" if len(passive_others) == 1 else "remain"
+                            body_cue = (
+                                f"{gesture_desc} while {p_str} {watch_verb} relaxed with hands down watching quietly (never pointing simultaneously)"
+                            )
+                        else:
+                            body_cue = gesture_desc
                     else:
                         body_cue = "nods naturally with composed, un-mirrored body language"
                 else:
@@ -652,13 +659,18 @@ def build_video_prompt(
             silent_nums = [n for n in range(1, eff_ref_count + 1) if n not in spoken_char_nums]
             if silent_nums:
                 silent_str = _join_tag_list([f"<Subject {n}>" for n in silent_nums])
-                watch_v = "watches" if len(silent_nums) == 1 else "watch"
+                keep_v = "keeps" if len(silent_nums) == 1 else "keep"
                 spoken_sentences.append(
-                    f"Meanwhile, {silent_str} {watch_v} attentively with closed lips, natural blinking, and subtle facial reactions."
+                    f"Meanwhile, {silent_str} {keep_v} their lips closed without speaking any words."
                 )
 
+            extra_action = (
+                f" {act_subj.rstrip(' .')}."
+                if (act_subj and eff_ref_count >= 2)
+                else ""
+            )
             shot_one = (
-                f"[Shot 1] {framed_scene}.{anchor_clause} {eff_cam_sentence} "
+                f"[Shot 1] {framed_scene}.{anchor_clause} {eff_cam_sentence}{extra_action} "
                 f"{' '.join(spoken_sentences)}"
             )
         else:

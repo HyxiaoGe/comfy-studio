@@ -804,7 +804,7 @@ export default function StepOneScript({
                     </div>
                   );
                 })}
-                {refImages.length < 3 ? (
+                {refImages.length < 5 ? (
                   <button
                     type="button"
                     onClick={() => refInputRef.current?.click()}
