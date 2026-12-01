@@ -30,6 +30,7 @@ import AutoGrowTextarea from './ui/AutoGrowTextarea';
 import PromptTagsField from './ui/PromptTagsField';
 import SelectDropdown from './ui/SelectDropdown';
 import SegmentedControl from './ui/SegmentedControl';
+import ShotVideo from './ui/ShotVideo';
 
 const MOTION_ICONS = {
   ZoomIn,
@@ -169,15 +170,7 @@ export default function ShotCard({
           style={{ aspectRatio: `${aspect.width} / ${aspect.height}` }}
         >
           {showingVideo ? (
-            <video
-              key={videoSrc}
-              src={videoSrc}
-              controls
-              loop
-              playsInline
-              preload="metadata"
-              className="w-full h-full object-cover bg-black"
-            />
+            <ShotVideo key={videoSrc} src={videoSrc} className="w-full h-full object-cover bg-black" />
           ) : shot.filename ? (
             <>
               <img
@@ -333,15 +326,7 @@ export default function ShotCard({
       >
         {showingVideo ? (
           <>
-            <video
-              key={videoSrc}
-              src={videoSrc}
-              controls
-              loop
-              playsInline
-              preload="metadata"
-              className="w-full h-full object-cover bg-black"
-            />
+            <ShotVideo key={videoSrc} src={videoSrc} className="w-full h-full object-cover bg-black" />
             <div className="absolute top-2 left-2 flex items-center gap-1 pointer-events-none">
               <span className="rounded-md bg-indigo-950/85 border border-indigo-400/40 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200">
                 {shot.videoMode === 'r2v'
