@@ -8,6 +8,7 @@ FFmpeg 静态分镜运镜合成器（纯 Python 标准库调用 ffmpeg）
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -600,7 +601,21 @@ def compose_storyboard_video(
                     end_t = next_start_t - 0.08
                 else:
                     end_t = cursor + dur - 0.08
-                sub_entries.append((start_t, max(start_t + 0.25, end_t), narr))
+                span = max(0.25, end_t - start_t)
+                turn_parts = [p.strip() for p in re.split(r"\s*(?:/|\|)\s*", narr) if p.strip()]
+                if len(turn_parts) >= 2 and not tts_path and span >= 1.2:
+                    weights = [max(4, len(p)) for p in turn_parts]
+                    w_sum = float(sum(weights))
+                    t_cur = start_t
+                    gap = 0.06
+                    usable = max(0.4, span - gap * (len(turn_parts) - 1))
+                    for p_idx, part_txt in enumerate(turn_parts):
+                        seg_dur = usable * (weights[p_idx] / w_sum)
+                        seg_end = end_t if p_idx == len(turn_parts) - 1 else (t_cur + seg_dur)
+                        sub_entries.append((t_cur, max(t_cur + 0.2, seg_end), part_txt))
+                        t_cur = seg_end + gap
+                else:
+                    sub_entries.append((start_t, max(start_t + 0.25, end_t), narr))
 
             cursor += dur - (trans if idx < len(shots) - 1 and trans > 0 else 0.0)
 

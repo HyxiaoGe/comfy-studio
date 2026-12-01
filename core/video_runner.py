@@ -273,7 +273,7 @@ def _upgrade_framing_for_speech(scene_text, ref_count=1):
         s,
         flags=re.I,
     )
-    s = re.sub(r"\bfrom\s+behind\b", "captured from a three-quarter side angle", s, flags=re.I)
+    s = re.sub(r"\bfrom\s+behind(?!\s+the\b)\b", "captured from a three-quarter side angle", s, flags=re.I)
     s = re.sub(r"\bwalking\s+away\b", "standing stationary and conversing", s, flags=re.I)
     if STATIONARY_PROP_RE.search(s):
         s = re.sub(
@@ -282,8 +282,9 @@ def _upgrade_framing_for_speech(scene_text, ref_count=1):
             s,
             flags=re.I,
         )
-    # 软化首帧静图描述里的静态伸手指指点点（pointing at），避免开场 0 秒两人同时僵硬伸手指同一方向
+    # 软化首帧静图描述里的静态伸手指指点点（pointing at）与鼓腮咀嚼（mid-chew），避免影响开口对白表现
     s = re.sub(r"\bpointing\s+at\b", "looking attentively at", s, flags=re.I)
+    s = re.sub(r"\bmid-chew\b", "smiling warmly", s, flags=re.I)
     s = re.sub(r"\bsilhouetted\b", "warmly lit on their faces", s, flags=re.I)
     s = re.sub(
         r",?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos)\b",
