@@ -1149,7 +1149,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(public_job(job))
         elif path == "/api/projects":
-            self._json({"projects": get_store().list_projects()})
+            self._json({
+                "projects": get_store().list_projects(image_dir=OUT_DIR, video_dir=VIDEO_DIR)
+            })
         elif path == "/api/projects/latest":
             self._json({"project": get_store().get_latest_project()})
         elif path.startswith("/api/projects/"):

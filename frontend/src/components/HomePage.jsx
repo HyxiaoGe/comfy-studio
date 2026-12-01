@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowRight,
   Clapperboard,
@@ -58,6 +59,7 @@ export default function HomePage({
   onPlayComposition,
   onDeleteComposition,
 }) {
+  const [brokenCovers, setBrokenCovers] = useState({});
   const readyCompositions = compositions.filter((c) => c.status === 'done' && c.file_exists);
   const compProjectIds = new Set(readyCompositions.map((c) => c.project_id).filter(Boolean));
   const projectMap = Object.fromEntries(projects.map((p) => [p.id, p]));
@@ -257,10 +259,28 @@ export default function HomePage({
                   className="group rounded-2xl border border-slate-800/90 hover:border-blue-500/50 bg-[#111827]/90 overflow-hidden flex flex-col transition-all cursor-pointer shadow-md shadow-black/25"
                 >
                   <div className="relative aspect-video bg-[#090d14] border-b border-slate-800/80 overflow-hidden flex items-center justify-center">
-                    {p.cover_filename ? (
+                    {p.cover_filename && !brokenCovers[p.id] ? (
                       <img
                         src={`/results/${encodeURIComponent(p.cover_filename)}`}
                         alt={p.title}
+                        onError={() => setBrokenCovers((prev) => ({ ...prev, [p.id]: true }))}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                    ) : p.cover_video ? (
+                      <video
+                        src={`/videos/${encodeURIComponent(p.cover_video)}#t=0.1`}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.pause();
+                          try {
+                            e.currentTarget.currentTime = 0.1;
+                          } catch {
+                            // ignore
+                          }
+                        }}
                         className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
                     ) : p.video_count > 0 ? (
@@ -351,10 +371,21 @@ export default function HomePage({
                 >
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {linkedProj?.cover_filename ? (
+                      {linkedProj?.cover_filename && !brokenCovers[`comp_${c.id}`] ? (
                         <img
                           src={`/results/${encodeURIComponent(linkedProj.cover_filename)}`}
                           alt={displayTitle}
+                          onError={() =>
+                            setBrokenCovers((prev) => ({ ...prev, [`comp_${c.id}`]: true }))
+                          }
+                          className="w-12 h-9 rounded-lg object-cover border border-slate-700/80 bg-[#090d14] shrink-0"
+                        />
+                      ) : c.video_url ? (
+                        <video
+                          src={`${c.video_url}#t=0.2`}
+                          muted
+                          playsInline
+                          preload="metadata"
                           className="w-12 h-9 rounded-lg object-cover border border-slate-700/80 bg-[#090d14] shrink-0"
                         />
                       ) : (

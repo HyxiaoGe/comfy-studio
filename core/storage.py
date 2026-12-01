@@ -250,7 +250,7 @@ class StudioStorage:
             ).fetchone()
         return self._row_to_project(row)
 
-    def list_projects(self, limit=50):
+    def list_projects(self, limit=50, image_dir=None, video_dir=None):
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM projects ORDER BY updated_at DESC LIMIT ?", (int(limit),)
@@ -258,14 +258,22 @@ class StudioStorage:
         out = []
         for row in rows:
             shots = _json_loads(row["shots_json"], [])
-            ready_shots = [
-                s
-                for s in shots
-                if isinstance(s, dict) and (s.get("filename") or s.get("videoFilename"))
-            ]
-            img_shots = [s for s in shots if isinstance(s, dict) and s.get("filename")]
-            video_shots = [s for s in shots if isinstance(s, dict) and s.get("videoFilename")]
-            cover = img_shots[0]["filename"] if img_shots else ""
+            img_files = []
+            vid_files = []
+            ready_count = 0
+            for s in shots:
+                if not isinstance(s, dict):
+                    continue
+                fn = (s.get("filename") or "").strip()
+                vfn = (s.get("videoFilename") or "").strip()
+                has_img = bool(fn and (not image_dir or os.path.isfile(os.path.join(image_dir, fn))))
+                has_vid = bool(vfn and (not video_dir or os.path.isfile(os.path.join(video_dir, vfn))))
+                if has_img:
+                    img_files.append(fn)
+                if has_vid:
+                    vid_files.append(vfn)
+                if has_img or has_vid:
+                    ready_count += 1
             out.append({
                 "id": row["id"],
                 "title": row["title"],
@@ -274,9 +282,10 @@ class StudioStorage:
                 "height": row["height"],
                 "seed": row["seed"],
                 "shot_count": len(shots),
-                "ready_count": len(ready_shots),
-                "video_count": len(video_shots),
-                "cover_filename": cover,
+                "ready_count": ready_count,
+                "video_count": len(vid_files),
+                "cover_filename": img_files[0] if img_files else "",
+                "cover_video": vid_files[0] if vid_files else "",
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
             })
