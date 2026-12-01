@@ -184,30 +184,42 @@ def plan_h3_shot_dialogue(
     if not raw:
         return empty_plan
 
+    def _match_char_slot(tok):
+        clean_tok = (tok or "").strip()
+        if not clean_tok:
+            return None
+        m_num = re.match(
+            r"^(?:\[\s*(?:Character|Role|Image|Picture|Subject)\s*(\d+)\s*\]|<\s*(?:Picture|Image|Character|Subject)\s*(\d+)\s*>|(?:Character|Subject|角色|人物)\s*(\d+))$",
+            clean_tok,
+            flags=re.I,
+        )
+        if m_num:
+            num = int(m_num.group(1) or m_num.group(2) or m_num.group(3) or 1)
+            return max(0, min(max_char - 1, num - 1))
+        for idx, cname in enumerate(labels):
+            if cname and clean_tok.lower() == cname.lower():
+                return idx
+        return None
+
     segments = [seg.strip() for seg in re.split(r"\s*(?:\||\n)+\s*", raw) if seg.strip()]
     raw_turns = []
     for seg in segments:
         speaker_idx = 0
+        target_char_num = None
         line_body = seg
 
-        m_std = re.match(
-            r"^(?:\[\s*(?:Character|Role|Image|Picture|Subject)\s*(\d+)\s*\]|<\s*(?:Picture|Image|Character|Subject)\s*(\d+)\s*>|(?:Character|Subject|角色|人物)\s*(\d+))\s*[:：]\s*(.+)$",
-            seg,
-            flags=re.I,
-        )
-        if m_std:
-            num = int(m_std.group(1) or m_std.group(2) or m_std.group(3) or 1)
-            speaker_idx = max(0, min(max_char - 1, num - 1))
-            line_body = m_std.group(4).strip()
-        else:
-            for idx, cname in enumerate(labels):
-                if not cname:
-                    continue
-                m_custom = re.match(rf"^{re.escape(cname)}\s*[:：]\s*(.+)$", seg, flags=re.I)
-                if m_custom:
-                    speaker_idx = idx
-                    line_body = m_custom.group(1).strip()
-                    break
+        m_head = re.match(r"^([^:：]{1,64}?)\s*[:：]\s*(.+)$", seg, flags=re.S)
+        if m_head:
+            head_part = m_head.group(1).strip()
+            arrow_parts = re.split(r"\s*(?:->|→)\s*", head_part, maxsplit=1)
+            spk_slot = _match_char_slot(arrow_parts[0])
+            if spk_slot is not None:
+                speaker_idx = spk_slot
+                line_body = m_head.group(2).strip()
+                if len(arrow_parts) > 1:
+                    tgt_slot = _match_char_slot(arrow_parts[1])
+                    if tgt_slot is not None and tgt_slot != speaker_idx:
+                        target_char_num = tgt_slot + 1
 
         line_body = re.sub(
             r"^<d>\s*(?:\[\s*[a-zA-Z]+\s*\]|lang\s*:\s*[a-zA-Z]+\s*)?",
@@ -224,6 +236,7 @@ def plan_h3_shot_dialogue(
 
         raw_turns.append({
             "char_num": speaker_idx + 1,
+            "target_char_num": target_char_num,
             "lang_name": "Chinese" if is_zh else "English",
             "line": clean_line,
         })
@@ -251,6 +264,7 @@ def plan_h3_shot_dialogue(
         cnum = t["char_num"]
         turns.append({
             "char_num": cnum,
+            "target_char_num": t.get("target_char_num"),
             "speaker_id": speaker_map[cnum],
             "audio_num": char_to_audio_num.get(cnum),
             "lang_name": t["lang_name"],
@@ -577,13 +591,15 @@ def build_video_prompt(
                 lang_name = t["lang_name"]
                 line_txt = t["line"]
                 others = [n for n in range(1, eff_ref_count + 1) if n != cnum]
-                partner_num = None
-                if t_idx > 0 and turns[t_idx - 1]["char_num"] != cnum:
-                    partner_num = turns[t_idx - 1]["char_num"]
-                elif t_idx + 1 < len(turns) and turns[t_idx + 1]["char_num"] != cnum:
-                    partner_num = turns[t_idx + 1]["char_num"]
-                elif others:
-                    partner_num = others[0]
+                partner_num = t.get("target_char_num")
+                if not partner_num or partner_num == cnum or partner_num > eff_ref_count:
+                    partner_num = None
+                    if t_idx > 0 and turns[t_idx - 1]["char_num"] != cnum:
+                        partner_num = turns[t_idx - 1]["char_num"]
+                    elif t_idx + 1 < len(turns) and turns[t_idx + 1]["char_num"] != cnum:
+                        partner_num = turns[t_idx + 1]["char_num"]
+                    elif others:
+                        partner_num = others[0]
                 primary_other = f"<Subject {partner_num}>" if partner_num else ""
                 others_str = _join_tag_list([f"<Subject {n}>" for n in others])
                 is_exclaim = "!" in line_txt or "！" in line_txt
@@ -610,7 +626,7 @@ def build_video_prompt(
                     else "in a clear natural conversational voice"
                 )
                 if others:
-                    watch_verb = "stands" if len(others) == 1 else "stand"
+                    watch_verb = "remains" if len(others) == 1 else "remain"
                     if t_idx == 0:
                         gesture_desc = (
                             "gestures animatedly with one hand and intense facial energy"
