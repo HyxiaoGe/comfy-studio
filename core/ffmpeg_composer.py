@@ -351,9 +351,10 @@ def build_shot_subtitle_entries(narration, start_t, end_t, has_tts=False):
 
 
 def _write_ass_subtitles(entries, ass_path, width, height):
-    font_size = max(24, min(54, int(round(height * 0.048))))
-    margin_v = max(24, int(round(height * 0.068)))
-    outline = max(4, min(10, int(round(height * 0.01))))
+    # 无黑底框：白字 + 极细半透明深色描边（仅保证亮背景可读），字号放大更自然
+    font_size = max(32, min(72, int(round(height * 0.064))))
+    margin_v = max(28, int(round(height * 0.07)))
+    outline = max(1.5, min(3.0, round(height * 0.0025, 1)))
     margin_lr = max(24, int(round(width * 0.036)))
     font_name = _default_cjk_font()
     header = (
@@ -366,8 +367,8 @@ def _write_ass_subtitles(entries, ass_path, width, height):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,{font_name},{font_size},&H00FFFFFF,&H000000FF,&H80000000,&H99000000,"
-        f"0,0,0,0,100,100,0,0,3,{outline},0,2,{margin_lr},{margin_lr},{margin_v},1\n\n"
+        f"Style: Default,{font_name},{font_size},&H00FFFFFF,&H000000FF,&H59000000,&H00000000,"
+        f"-1,0,0,0,100,100,0,0,1,{outline},0,2,{margin_lr},{margin_lr},{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -415,7 +416,7 @@ def render_subtitled_video_preview(src_video_path, narration_text, cache_dir):
         return src_video_path
 
     st = os.stat(src_video_path)
-    sig = f"v1|{os.path.basename(src_video_path)}|{st.st_size}|{st.st_mtime_ns}|{clean_text}"
+    sig = f"v2|{os.path.basename(src_video_path)}|{st.st_size}|{st.st_mtime_ns}|{clean_text}"
     key = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16]
     os.makedirs(cache_dir, exist_ok=True)
     out_path = os.path.join(cache_dir, f"sub_{key}.mp4")

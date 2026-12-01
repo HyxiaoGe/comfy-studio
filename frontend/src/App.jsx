@@ -16,6 +16,7 @@ import { useToast } from './components/ui/ToastProvider';
 import TopBar from './components/TopBar';
 import StudioStepper from './components/StudioStepper';
 import HomePage from './components/HomePage';
+import { hasNativeVoice, isH3NativeSpeech, isVoiced, needsTts } from './data/tts';
 import StepOneScript from './components/StepOneScript';
 import StepTwoProduction from './components/StepTwoProduction';
 import StepThreeCompose from './components/StepThreeCompose';
@@ -816,12 +817,12 @@ export default function App() {
     const { targetUid = null, onlyMissing = false, silentNoCandidate = false } = opts;
 
     const curShots = stateRef.current.shots || [];
-    const h3NativeSpeech = mode === 'video' && videoProvider !== 'bailian';
+    const h3NativeSpeech = isH3NativeSpeech(mode, videoProvider);
     const candidates = curShots.filter((s) => {
       if (targetUid && s.uid !== targetUid) return false;
       if (!(s.narration || '').trim()) return false;
       // 当镜头含角色原声台词且使用本地 H3 音画直出时，默认跳过 TTS 旁白以免盖过角色原声，仅保留中文字幕烧录
-      if (!targetUid && h3NativeSpeech && (s.dialogue || '').trim()) return false;
+      if (!targetUid && hasNativeVoice(s, h3NativeSpeech)) return false;
       if (onlyMissing && s.ttsFilename) return false;
       return true;
     });
@@ -1169,13 +1170,8 @@ export default function App() {
 
   const handleProduceAll = async ({ onlyMissingImages = true } = {}) => {
     let latestShots = stateRef.current.shots || [];
-    const h3NativeSpeech = mode === 'video' && videoProvider !== 'bailian';
-    const missingTts = latestShots.filter(
-      (s) =>
-        (s.narration || '').trim() &&
-        !s.ttsFilename &&
-        !(h3NativeSpeech && (s.dialogue || '').trim())
-    );
+    const h3NativeSpeech = isH3NativeSpeech(mode, videoProvider);
+    const missingTts = latestShots.filter((s) => needsTts(s, h3NativeSpeech) && !s.ttsFilename);
     if (missingTts.length > 0) {
       if (!health?.tts_configured) {
         pushToast('未配置 TTS Key，已跳过自动配音并继续生成画面', 'info');
@@ -1556,6 +1552,9 @@ export default function App() {
 
   const readyCount = shots.filter((s) => Boolean(s.filename || s.videoFilename)).length;
   const ttsCount = shots.filter((s) => Boolean(s.ttsFilename)).length;
+  const nativeSpeech = isH3NativeSpeech(mode, videoProvider);
+  // 已有声音的镜头数（TTS 旁白 + H3 角色原声）
+  const voicedCount = shots.filter((s) => isVoiced(s, nativeSpeech)).length;
 
   const openProjectById = useCallback(
     async (pid, preferredStep = null, { updateHistory = true, skipComposeRestore = false } = {}) => {
@@ -1990,7 +1989,7 @@ export default function App() {
             mode={mode}
             shotCount={shots.length}
             readyCount={readyCount}
-            ttsCount={ttsCount}
+            ttsCount={voicedCount}
             hasVideo={Boolean(composeState.videoUrl)}
           />
 
@@ -2166,6 +2165,7 @@ export default function App() {
               aspect={aspect}
               readyCount={readyCount}
               ttsCount={ttsCount}
+              h3NativeSpeech={nativeSpeech}
               composeState={composeState}
               onCloseCompose={() => setComposeState((prev) => ({ ...prev, visible: false }))}
               transitionType={transitionType}
@@ -2200,7 +2200,7 @@ export default function App() {
               ttsConfigured={Boolean(health?.tts_configured)}
               ttsVoice={ttsVoice}
               generatingTts={generatingTts}
-              onGenerateTtsAll={() => handleGenerateTts(null)}
+              onGenerateTtsAll={() => handleGenerateTts({ onlyMissing: true })}
               composing={composing}
               onCompose={handleCompose}
               onChangeMotion={updateShotMotion}

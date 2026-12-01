@@ -18,6 +18,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { formatShotNos, hasNativeVoice, needsTts } from '../data/tts';
 import { DURATION_OPTIONS, MOTION_OPTIONS, TRANSITION_OPTIONS } from '../data/presets';
 import BoundedIntInput from './ui/BoundedIntInput';
 import ComposePanel from './ComposePanel';
@@ -63,6 +64,7 @@ export default function StepThreeCompose({
   aspect,
   readyCount,
   ttsCount,
+  h3NativeSpeech = false,
   composeState,
   onCloseCompose,
   transitionType,
@@ -151,8 +153,12 @@ export default function StepThreeCompose({
   const videoShotCount = shots.filter(isShotVideo).length;
   const hasVideoAudio = shots.some((s) => isShotVideo(s) && s.videoHasAudio);
 
-  const narrCount = shots.filter((s) => (s.narration || '').trim().length > 0).length;
-  const missingTts = narrCount > 0 && ttsCount < narrCount;
+  // 仅统计真正需要 TTS 旁白的镜头；H3 角色原声镜头自带声音，不算缺配音
+  const ttsShots = shots.map((s, index) => ({ ...s, index })).filter((s) => needsTts(s, h3NativeSpeech));
+  const missingTtsShots = ttsShots.filter((s) => !s.ttsFilename);
+  const missingTtsCount = missingTtsShots.length;
+  const nativeVoiceCount = shots.filter((s) => hasNativeVoice(s, h3NativeSpeech)).length;
+  const missingTts = missingTtsCount > 0;
   const silentWarning = ttsCount === 0 && !bgmFilename && !(keepVideoAudio && hasVideoAudio);
 
   const estDuration = shots
@@ -181,8 +187,10 @@ export default function StepThreeCompose({
               <h2 className="text-base font-bold text-slate-100">准备合成最终短片</h2>
               <p className="text-xs text-slate-400 mt-1">
                 当前共有 {readyCount}/{shots.length} 镜已就绪
-                {videoShotCount > 0 ? `（含 ${videoShotCount} 段 AI 视频）` : ''}，{ttsCount}/{shots.length}{' '}
-                条旁白已配音，预计成片约 {estDuration.toFixed(1)}s（{aspect.width}×{aspect.height}）。确认右侧后期参数后点击「一键合成 MP4」。
+                {videoShotCount > 0 ? `（含 ${videoShotCount} 段 AI 视频）` : ''}，{nativeVoiceCount > 0
+                  ? `${ttsCount} 条旁白配音 + ${nativeVoiceCount} 镜角色原声`
+                  : `${ttsCount}/${ttsShots.length || shots.length} 条旁白已配音`}
+                ，预计成片约 {estDuration.toFixed(1)}s（{aspect.width}×{aspect.height}）。确认右侧后期参数后点击「一键合成 MP4」。
               </p>
             </div>
           </div>
@@ -492,7 +500,7 @@ export default function StepThreeCompose({
               <div className="text-[11px] leading-relaxed text-amber-200">
                 {silentWarning
                   ? `当前 ${ttsCount}/${shots.length} 镜有配音且未选背景音乐，直接合成会输出无声视频。`
-                  : `还有 ${narrCount - ttsCount} 条旁白未生成语音（${ttsCount}/${narrCount}），建议补齐后再合成。`}
+                  : `还有 ${missingTtsCount} 条旁白未生成语音（${formatShotNos(missingTtsShots)}），建议补齐后再合成。`}
               </div>
               {missingTts ? (
                 <button
@@ -509,7 +517,7 @@ export default function StepThreeCompose({
                   ) : (
                     <>
                       <Volume2 className="w-3.5 h-3.5" />
-                      <span>立即补全 {narrCount - ttsCount} 条旁白配音 ({ttsVoice})</span>
+                      <span>立即补全 {missingTtsCount} 条旁白配音 ({ttsVoice})</span>
                     </>
                   )}
                 </button>

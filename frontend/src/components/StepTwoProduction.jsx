@@ -17,6 +17,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { DEFAULT_TTS_VOICES } from '../data/presets';
+import { hasNativeVoice, isH3NativeSpeech, isVoiced, needsTts } from '../data/tts';
 import SegmentedControl from './ui/SegmentedControl';
 import SelectDropdown from './ui/SelectDropdown';
 import ShotCard from './ShotCard';
@@ -90,7 +91,7 @@ export default function StepTwoProduction({
   }, []);
 
   const isVideoMode = mode === 'video';
-  const h3NativeSpeech = isVideoMode && videoProvider !== 'bailian';
+  const h3NativeSpeech = isH3NativeSpeech(mode, videoProvider);
   const boundVoiceCount = refImages.filter((r) => Boolean(r.audioFilename)).length;
   const dialogueShots = shots.filter((s) => Boolean((s.dialogue || '').trim()));
   const promptShots = shots.filter(
@@ -100,9 +101,9 @@ export default function StepTwoProduction({
       (s.dialogue || '').trim().length > 0
   );
   const narrShots = shots.filter((s) => (s.narration || '').trim().length > 0);
-  const missingTtsCount = narrShots.filter(
-    (s) => !s.ttsFilename && !(h3NativeSpeech && (s.dialogue || '').trim())
-  ).length;
+  const missingTtsCount = shots.filter((s) => needsTts(s, h3NativeSpeech) && !s.ttsFilename).length;
+  const voiceTargetShots = shots.filter((s) => (s.narration || '').trim() || hasNativeVoice(s, h3NativeSpeech));
+  const voicedCount = shots.filter((s) => isVoiced(s, h3NativeSpeech)).length;
   const isShotMediaReady = (s) => (isVideoMode ? Boolean(s.videoFilename) : Boolean(s.filename || s.videoFilename));
   const missingMediaCount = promptShots.filter((s) => !isShotMediaReady(s)).length;
   const videoReadyCount = shots.filter((s) => Boolean(s.videoFilename)).length;
@@ -257,8 +258,8 @@ export default function StepTwoProduction({
 
           <span className="hidden xl:inline-flex items-center gap-2 text-xs text-slate-400 tabular-nums pl-1">
             <span>
-              配音 <strong className="text-cyan-300 font-semibold">{ttsCount}</strong>/
-              {narrShots.length || shots.length}
+              配音 <strong className="text-cyan-300 font-semibold">{voicedCount}</strong>/
+              {voiceTargetShots.length || shots.length}
             </span>
             <span className="text-slate-700">·</span>
             <span>
