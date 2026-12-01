@@ -516,15 +516,20 @@ def build_video_prompt(
                     base_scene = f"<Subject 1> on the left and <Subject 2> beside them: {base_scene}" if base_scene else "<Subject 1> and <Subject 2> interact naturally in the scene"
                 else:
                     base_scene = f"<Subject 1>: {base_scene}" if base_scene else "<Subject 1> moves naturally in the scene"
+            act_subj = re.sub(
+                r"\b(?:chatting|talking|conversing|speaking|gossiping)\b", "interacting", act_subj, flags=re.I
+            )
             motion_body = (
                 f" {act_subj}."
                 if act_subj
                 else " The characters shift posture naturally with asynchronous hand gestures, blinking, and lifelike facial expressions while keeping their lips closed."
             )
             # 无台词镜头：明确闭嘴，避免模型对“边走边比划”的双人镜头自行生成含糊人声
+            # 注意：不写死“闭嘴”，以免和咬/嚼等进食动作冲突；单角色时不写 Both
+            who = "Both characters stay" if eff_ref_count >= 2 else "The character stays"
             motion_body += (
-                " Both characters keep their lips closed and silent throughout, communicating only through"
-                " gestures, glances, and facial expressions; no one speaks."
+                f" {who} silent throughout: no one speaks, and mouths move only for eating, breathing,"
+                " or natural expressions, communicating through gestures, glances, and facial expressions."
             )
             shot_one = f"[Shot 1] {base_scene}. {h3_cam_sentence}{motion_body}"
 
@@ -550,7 +555,12 @@ def build_video_prompt(
         if has_first_frame:
             if plain_act:
                 return f"{plain_act}, natural staggered body language, expressive facial micro-reactions and lively background activity, {camera_cue}"
-            lively = re.sub(r"\bstanding\b", "shifting weight naturally and gesturing while talking", plain_base, flags=re.I)
+            lively = re.sub(
+                r"\bstanding\b",
+                "shifting weight naturally and gesturing while talking" if has_dlg_input else "shifting weight naturally and gesturing",
+                plain_base,
+                flags=re.I,
+            )
             return (
                 "Natural lifelike motion: the characters turn their heads, gesture asymmetrically with their hands, "
                 f"blink and exchange natural expressions while background people and elements move organically. {lively}, {camera_cue}"
@@ -573,6 +583,10 @@ def build_video_prompt(
         map_ref_character_tokens(act_no_aud, ref_labels=ref_labels, target="plain")
     )
     plain_base = map_ref_character_tokens(raw_base, ref_labels=ref_labels, target="plain")
+    if not dlg_plan["has_spoken"]:
+        # 无台词镜头避免“聊天/说话”类动词诱发模型自行生成含糊人声
+        plain_act = re.sub(r"\b(?:chatting|talking|conversing|speaking|gossiping)\b", "interacting", plain_act, flags=re.I)
+        plain_base = re.sub(r"\b(?:chatting|talking|conversing|speaking|gossiping)\b", "interacting", plain_base, flags=re.I)
 
     dlg_inline = ""
     if dlg_plan["has_spoken"]:
@@ -587,7 +601,7 @@ def build_video_prompt(
     if has_first_frame:
         lively_base = re.sub(
             r"\bstanding\b",
-            "conversing with relaxed posture",
+            "conversing with relaxed posture" if dlg_plan["has_spoken"] else "standing with relaxed posture",
             plain_base,
             flags=re.I,
         )

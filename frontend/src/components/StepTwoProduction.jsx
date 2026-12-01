@@ -101,6 +101,7 @@ export default function StepTwoProduction({
       (s.dialogue || '').trim().length > 0
   );
   const narrShots = shots.filter((s) => (s.narration || '').trim().length > 0);
+  const ttsTargetShots = shots.filter((s) => needsTts(s, h3NativeSpeech));
   const missingTtsCount = shots.filter((s) => needsTts(s, h3NativeSpeech) && !s.ttsFilename).length;
   const voiceTargetShots = shots.filter((s) => (s.narration || '').trim() || hasNativeVoice(s, h3NativeSpeech));
   const voicedCount = shots.filter((s) => isVoiced(s, h3NativeSpeech)).length;
@@ -230,7 +231,7 @@ export default function StepTwoProduction({
             <button
               type="button"
               onClick={onGenerateTtsAll}
-              disabled={isProducing || !ttsConfigured || narrShots.length === 0}
+              disabled={isProducing || !ttsConfigured || ttsTargetShots.length === 0}
               title={
                 ttsConfigured
                   ? `仅使用 ${providerLabel} (${ttsVoice}) 重新合成全部旁白配音，不重绘图片`
