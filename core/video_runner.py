@@ -109,6 +109,20 @@ def _extract_or_default_audio_cue(action_text, scene_text, has_dialogue=False):
             raw_cue,
             flags=re.I,
         )
+        # 剔除“人声类”环境音（chatter / murmur / conversation 等）：H3 会把它们渲染成含糊不清的人声，
+        # 台词只允许来自 <d>...</d>；无台词镜头更不应出现任何可辨/不可辨的人声
+        parts_cue = [x.strip() for x in cue.split(",")]
+        parts_cue = [
+            x for x in parts_cue
+            if x and not re.search(
+                r"\b(?:chatter|chatting|murmur\w*|mutter\w*|babbl\w*|whisper\w*|conversations?|voices?|"
+                r"crowd\s+(?:talk|noise|chat)\w*|people\s+(?:talk|chat)\w*|talking|shouting|yelling|hawking|vendor\s+calls?|"
+                r"speech|dialogue|singing|humming)\b",
+                x,
+                flags=re.I,
+            )
+        ]
+        cue = ", ".join(parts_cue)
         cue = re.sub(r"\s+,", ",", cue)
         cue = re.sub(r",\s*,+", ", ", cue)
         cue = re.sub(r"\s{2,}", " ", cue).strip(" ,.")
@@ -506,6 +520,11 @@ def build_video_prompt(
                 f" {act_subj}."
                 if act_subj
                 else " The characters shift posture naturally with asynchronous hand gestures, blinking, and lifelike facial expressions while keeping their lips closed."
+            )
+            # 无台词镜头：明确闭嘴，避免模型对“边走边比划”的双人镜头自行生成含糊人声
+            motion_body += (
+                " Both characters keep their lips closed and silent throughout, communicating only through"
+                " gestures, glances, and facial expressions; no one speaks."
             )
             shot_one = f"[Shot 1] {base_scene}. {h3_cam_sentence}{motion_body}"
 
