@@ -78,6 +78,7 @@ from core.video_runner import (  # noqa: E402
     build_video_prompt,
     build_video_workflow,
     plan_h3_shot_dialogue,
+    select_shot_active_refs,
 )
 
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -361,16 +362,38 @@ def new_video_job(
         else:
             target_engine = "local_i2v" if ff else "local_t2v"
 
+        raw_prompt = s.get("prompt") or ""
+        raw_vprompt = s.get("video_prompt") or ""
         raw_dlg = s.get("dialogue") or ""
         raw_dlg_lang = s.get("dialogue_lang") or ""
+        shot_refs = list(clean_refs)
+        shot_labels = list(ref_labels)
+        shot_aud_map = dict(char_audio_map)
+        if target_engine == "local_r2v" and clean_refs:
+            (
+                shot_refs,
+                shot_labels,
+                shot_aud_map,
+                raw_prompt,
+                raw_vprompt,
+                raw_dlg,
+            ) = select_shot_active_refs(
+                clean_refs,
+                ref_labels=ref_labels,
+                char_audio_map=char_audio_map,
+                prompt=raw_prompt,
+                video_prompt=raw_vprompt,
+                dialogue=raw_dlg,
+            )
+
         shot_audio_files = []
-        if target_engine == "local_r2v" and raw_dlg.strip() and char_audio_map:
+        if target_engine == "local_r2v" and raw_dlg.strip() and shot_aud_map:
             dplan = plan_h3_shot_dialogue(
                 raw_dlg,
                 dialogue_lang=raw_dlg_lang,
-                ref_labels=ref_labels,
-                ref_count=len(clean_refs),
-                char_audio_map=char_audio_map,
+                ref_labels=shot_labels,
+                ref_count=len(shot_refs),
+                char_audio_map=shot_aud_map,
             )
             shot_audio_files = list(dplan["shot_audio_filenames"])
             for af in shot_audio_files:
@@ -378,18 +401,18 @@ def new_video_job(
                     all_needed_audios.append(af)
 
         p = build_video_prompt(
-            base_prompt=s.get("prompt") or "",
-            video_prompt=s.get("video_prompt") or "",
+            base_prompt=raw_prompt,
+            video_prompt=raw_vprompt,
             motion=s.get("motion") or "",
             prefix=prefix,
             has_first_frame=bool(ff),
             target_engine=target_engine,
-            ref_labels=ref_labels,
-            ref_count=len(clean_refs),
+            ref_labels=shot_labels,
+            ref_count=len(shot_refs),
             duration=dur,
             dialogue=raw_dlg,
             dialogue_lang=raw_dlg_lang,
-            char_audio_map=char_audio_map if target_engine == "local_r2v" else None,
+            char_audio_map=shot_aud_map if target_engine == "local_r2v" else None,
         )
         uid = s.get("uid") if isinstance(s.get("uid"), str) else (
             shot_uids[idx] if shot_uids and idx < len(shot_uids) and isinstance(shot_uids[idx], str) else ""
@@ -400,6 +423,7 @@ def new_video_job(
             "prompt": p,
             "duration": dur,
             "first_frame_filename": ff,
+            "ref_image_filenames": shot_refs if target_engine == "local_r2v" else [],
             "ref_audio_filenames": shot_audio_files,
         })
     job = {
@@ -585,6 +609,7 @@ def run_job(job_id):
             if _safe_filename(fn) and os.path.isfile(os.path.join(OUT_DIR, fn))
         ]
         uploaded_r2v_refs = []
+        uploaded_ref_cache = {}
         uploaded_audio_cache = {}
         r2v_models = {}
         if is_local_r2v:
@@ -598,7 +623,9 @@ def run_job(job_id):
                 )
             r2v_models = caps.get("h3_ref2v_models") or {}
             for rp in ref_paths[:5]:
-                uploaded_r2v_refs.append(upload_image(COMFYUI, rp))
+                up_name = upload_image(COMFYUI, rp)
+                uploaded_r2v_refs.append(up_name)
+                uploaded_ref_cache[os.path.basename(rp)] = up_name
             for afn in (job.get("ref_audio_filenames") or [])[:5]:
                 ap = os.path.join(AUDIO_DIR, afn)
                 if _safe_filename(afn) and os.path.isfile(ap):
@@ -642,6 +669,11 @@ def run_job(job_id):
                 saved = [cres["path"]]
                 gen_mode = cres.get("mode") or ("i2v" if ff_local else "t2v")
             elif is_local_r2v:
+                shot_ref_names = [
+                    uploaded_ref_cache[rfn]
+                    for rfn in (vshot.get("ref_image_filenames") or [])
+                    if rfn in uploaded_ref_cache
+                ] or uploaded_r2v_refs
                 shot_aud_names = [
                     uploaded_audio_cache[afn]
                     for afn in (vshot.get("ref_audio_filenames") or [])
@@ -650,7 +682,7 @@ def run_job(job_id):
                 wf = build_ref2v_workflow(
                     template,
                     prompt=vshot.get("prompt") or "",
-                    ref_image_names=uploaded_r2v_refs,
+                    ref_image_names=shot_ref_names,
                     ref_audio_names=shot_aud_names,
                     seed=clip_seed,
                     duration=vshot.get("duration") or 5.0,
