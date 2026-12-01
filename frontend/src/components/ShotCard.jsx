@@ -104,10 +104,12 @@ export default function ShotCard({
   onPreview,
 }) {
   const imgInputRef = useRef(null);
+  const videoRef = useRef(null);
   const audioRef = useRef(null);
   const [playingAudio, setPlayingAudio] = useState(false);
   const [vidTime, setVidTime] = useState(0);
   const [vidDur, setVidDur] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [videoPromptExpanded, setVideoPromptExpanded] = useState(false);
 
@@ -117,13 +119,16 @@ export default function ShotCard({
   const hasImage = Boolean(shot.filename);
   const hasVideo = Boolean(shot.videoFilename);
   const showingVideo = hasVideo && (shot.useVideo !== false || !hasImage);
-  const previewSubText = showingVideo
-    ? resolvePreviewSubtitle(
-        shot.narration,
-        vidTime,
-        vidDur || shot.videoDuration || shot.duration || 5
-      )
-    : '';
+  const effSubDur = vidDur || shot.videoDuration || shot.duration || 5.2;
+  const cleanNarr = (shot.narration || '').trim();
+  const vttSrc =
+    showingVideo && cleanNarr
+      ? `/api/vtt?text=${encodeURIComponent(cleanNarr)}&dur=${encodeURIComponent(effSubDur)}`
+      : '';
+  const previewSubText =
+    showingVideo && !isFullscreen
+      ? resolvePreviewSubtitle(cleanNarr, vidTime, effSubDur)
+      : '';
   const statusInfo = showingVideo
     ? { label: 'AI 视频', cls: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40' }
     : STATUS_STYLE[shot.status] || STATUS_STYLE.idle;
@@ -133,6 +138,43 @@ export default function ShotCard({
   const videoSrc = shot.videoFilename
     ? `/videos/${encodeURIComponent(shot.videoFilename)}?v=${shot.videoVer || 1}`
     : '';
+
+  useEffect(() => {
+    const syncTrackMode = (fsActive) => {
+      const el = videoRef.current;
+      if (!el || !el.textTracks) return;
+      for (let i = 0; i < el.textTracks.length; i += 1) {
+        el.textTracks[i].mode = fsActive ? 'showing' : 'hidden';
+      }
+    };
+    const handleFsChange = () => {
+      const vel = videoRef.current;
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      const fsActive = Boolean(
+        (fsEl && (fsEl === vel || fsEl.contains?.(vel))) ||
+          vel?.webkitDisplayingFullscreen ||
+          document.pictureInPictureElement === vel
+      );
+      setIsFullscreen(fsActive);
+      syncTrackMode(fsActive);
+    };
+    syncTrackMode(isFullscreen);
+    const vel = videoRef.current;
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    vel?.addEventListener?.('webkitbeginfullscreen', handleFsChange);
+    vel?.addEventListener?.('webkitendfullscreen', handleFsChange);
+    vel?.addEventListener?.('enterpictureinpicture', handleFsChange);
+    vel?.addEventListener?.('leavepictureinpicture', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+      vel?.removeEventListener?.('webkitbeginfullscreen', handleFsChange);
+      vel?.removeEventListener?.('webkitendfullscreen', handleFsChange);
+      vel?.removeEventListener?.('enterpictureinpicture', handleFsChange);
+      vel?.removeEventListener?.('leavepictureinpicture', handleFsChange);
+    };
+  }, [vttSrc, showingVideo, isFullscreen]);
 
   useEffect(() => {
     return () => {
@@ -186,16 +228,32 @@ export default function ShotCard({
           {showingVideo ? (
             <>
               <video
+                ref={videoRef}
                 key={videoSrc}
                 src={videoSrc}
                 controls
                 loop
                 playsInline
                 preload="metadata"
-                onLoadedMetadata={(e) => setVidDur(e.currentTarget.duration || 0)}
+                onLoadedMetadata={(e) => {
+                  setVidDur(e.currentTarget.duration || 0);
+                  const tracks = e.currentTarget.textTracks;
+                  if (tracks?.[0]) tracks[0].mode = isFullscreen ? 'showing' : 'hidden';
+                }}
                 onTimeUpdate={(e) => setVidTime(e.currentTarget.currentTime || 0)}
                 className="w-full h-full object-cover bg-black"
-              />
+              >
+                {vttSrc ? (
+                  <track
+                    key={vttSrc}
+                    kind="subtitles"
+                    src={vttSrc}
+                    srcLang="zh"
+                    label="中文字幕"
+                    default
+                  />
+                ) : null}
+              </video>
               {previewSubText ? (
                 <div className="pointer-events-none absolute inset-x-2 bottom-7 flex justify-center">
                   <span className="max-w-[94%] rounded bg-black/75 px-1.5 py-0.5 text-center text-[10.5px] leading-snug text-white shadow">
@@ -360,16 +418,32 @@ export default function ShotCard({
         {showingVideo ? (
           <>
             <video
+              ref={videoRef}
               key={videoSrc}
               src={videoSrc}
               controls
               loop
               playsInline
               preload="metadata"
-              onLoadedMetadata={(e) => setVidDur(e.currentTarget.duration || 0)}
+              onLoadedMetadata={(e) => {
+                setVidDur(e.currentTarget.duration || 0);
+                const tracks = e.currentTarget.textTracks;
+                if (tracks?.[0]) tracks[0].mode = isFullscreen ? 'showing' : 'hidden';
+              }}
               onTimeUpdate={(e) => setVidTime(e.currentTarget.currentTime || 0)}
               className="w-full h-full object-cover bg-black"
-            />
+            >
+              {vttSrc ? (
+                <track
+                  key={vttSrc}
+                  kind="subtitles"
+                  src={vttSrc}
+                  srcLang="zh"
+                  label="中文字幕"
+                  default
+                />
+              ) : null}
+            </video>
             {previewSubText ? (
               <div className="pointer-events-none absolute inset-x-2 bottom-7 flex justify-center">
                 <span className="max-w-[94%] rounded bg-black/75 px-1.5 py-0.5 text-center text-[10.5px] leading-snug text-white shadow">

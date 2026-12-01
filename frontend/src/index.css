@@ -24,4 +24,11 @@
   ::-webkit-scrollbar-thumb:hover {
     background: #33435e;
   }
+
+  video::cue {
+    background-color: rgba(0, 0, 0, 0.78);
+    color: #ffffff;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.45;
+  }
 }

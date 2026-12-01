@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -137,6 +138,37 @@ def get_store():
         if store is None or store.db_path != os.path.abspath(DB_PATH):
             store = StudioStorage(DB_PATH)
         return store
+
+
+def _format_vtt_ts(sec):
+    ms_total = max(0, int(round(float(sec or 0) * 1000)))
+    hh = ms_total // 3600000
+    mm = (ms_total % 3600000) // 60000
+    ss = (ms_total % 60000) // 1000
+    ms = ms_total % 1000
+    return f"{hh:02d}:{mm:02d}:{ss:02d}.{ms:03d}"
+
+
+def _build_webvtt(raw_text, total_dur=5.2):
+    clean = (raw_text or "").strip()
+    if not clean:
+        return "WEBVTT\n\n"
+    dur = max(1.5, float(total_dur or 5.2))
+    parts = [p.strip() for p in re.split(r"\s*(?:/|\|)\s*", clean) if p.strip()]
+    if len(parts) <= 1:
+        return f"WEBVTT\n\n00:00:00.000 --> {_format_vtt_ts(dur + 0.5)}\n{clean}\n"
+    weights = [max(4, len(p)) for p in parts]
+    w_sum = float(sum(weights))
+    cursor = 0.0
+    lines = ["WEBVTT", ""]
+    for idx, txt in enumerate(parts):
+        seg = dur * (weights[idx] / w_sum)
+        end_t = (dur + 0.5) if idx == len(parts) - 1 else max(cursor + 0.2, cursor + seg - 0.04)
+        lines.append(f"{_format_vtt_ts(cursor)} --> {_format_vtt_ts(end_t)}")
+        lines.append(txt)
+        lines.append("")
+        cursor += seg
+    return "\n".join(lines)
 
 
 def _safe_filename(name):
@@ -1075,6 +1107,20 @@ class Handler(BaseHTTPRequestHandler):
             self._file(target, "text/html; charset=utf-8")
         elif path == "/api/health":
             self._json(health())
+        elif path == "/api/vtt":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            raw_text = (qs.get("text") or [""])[0].strip()
+            try:
+                dur = max(1.5, min(60.0, float((qs.get("dur") or ["5.2"])[0])))
+            except (TypeError, ValueError):
+                dur = 5.2
+            vtt_body = _build_webvtt(raw_text, dur).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/vtt; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(vtt_body)))
+            self.end_headers()
+            self.wfile.write(vtt_body)
         elif path == "/api/jobs":
             self._json({"jobs": [public_job(j) for j in get_store().list_jobs()]})
         elif path.startswith("/api/status/"):
