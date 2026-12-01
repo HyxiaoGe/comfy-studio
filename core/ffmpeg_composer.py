@@ -6,14 +6,20 @@ FFmpeg 静态分镜运镜合成器（纯 Python 标准库调用 ffmpeg）
 优先 h264_nvenc 硬编码并自动回退 libx264。
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 
 from core.tts_client import probe_audio_duration
+
+_SUB_CACHE_META_LOCK = threading.Lock()
+_SUB_CACHE_LOCKS = {}
 
 SUPPORTED_MOTIONS = {
     "zoom_in",
@@ -313,9 +319,43 @@ def _format_ass_time(sec):
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def _default_cjk_font():
+    if sys.platform == "darwin":
+        return "PingFang SC"
+    if sys.platform == "win32":
+        return "Microsoft YaHei"
+    return "Noto Sans CJK SC"
+
+
+def build_shot_subtitle_entries(narration, start_t, end_t, has_tts=False):
+    """按 `/` 或 `|` 拆分多轮对白字幕，并按字数比例分配单镜内时间轴。"""
+    narr = (narration or "").strip()
+    if not narr or end_t <= start_t:
+        return []
+    span = max(0.25, end_t - start_t)
+    turn_parts = [p.strip() for p in re.split(r"\s*(?:/|\|)\s*", narr) if p.strip()]
+    if len(turn_parts) >= 2 and not has_tts and span >= 1.2:
+        weights = [max(4, len(p)) for p in turn_parts]
+        w_sum = float(sum(weights))
+        t_cur = start_t
+        gap = 0.06
+        usable = max(0.4, span - gap * (len(turn_parts) - 1))
+        entries = []
+        for p_idx, part_txt in enumerate(turn_parts):
+            seg_dur = usable * (weights[p_idx] / w_sum)
+            seg_end = end_t if p_idx == len(turn_parts) - 1 else (t_cur + seg_dur)
+            entries.append((t_cur, max(t_cur + 0.2, seg_end), part_txt))
+            t_cur = seg_end + gap
+        return entries
+    return [(start_t, max(start_t + 0.25, end_t), narr)]
+
+
 def _write_ass_subtitles(entries, ass_path, width, height):
-    font_size = max(22, min(52, int(round(height * 0.045))))
-    margin_v = max(36, int(round(height * 0.078)))
+    font_size = max(24, min(54, int(round(height * 0.048))))
+    margin_v = max(24, int(round(height * 0.068)))
+    outline = max(4, min(10, int(round(height * 0.01))))
+    margin_lr = max(24, int(round(width * 0.036)))
+    font_name = _default_cjk_font()
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -326,8 +366,8 @@ def _write_ass_subtitles(entries, ass_path, width, height):
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,Noto Sans CJK SC,{font_size},&H00FFFFFF,&H000000FF,&H80000000,&H99000000,"
-        f"0,0,0,0,100,100,0,0,3,8,0,2,48,48,{margin_v},1\n\n"
+        f"Style: Default,{font_name},{font_size},&H00FFFFFF,&H000000FF,&H80000000,&H99000000,"
+        f"0,0,0,0,100,100,0,0,3,{outline},0,2,{margin_lr},{margin_lr},{margin_v},1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
@@ -341,6 +381,99 @@ def _write_ass_subtitles(entries, ass_path, width, height):
         )
     with open(ass_path, "w", encoding="utf-8") as f:
         f.writelines(lines)
+
+
+def _prune_sub_cache(cache_dir, max_files=160):
+    try:
+        items = []
+        for fn in os.listdir(cache_dir):
+            if not (fn.startswith("sub_") and fn.endswith(".mp4")):
+                continue
+            fp = os.path.join(cache_dir, fn)
+            if os.path.isfile(fp):
+                items.append((os.path.getmtime(fp), fp))
+        if len(items) > max_files:
+            items.sort(key=lambda x: x[0])
+            for _mt, old_fp in items[: len(items) - max_files]:
+                try:
+                    os.remove(old_fp)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def render_subtitled_video_preview(src_video_path, narration_text, cache_dir):
+    """
+    将单镜中文字幕直接烧录内嵌进预览 MP4 并落盘缓存（保持原片文件不污染，供 Step 3 成片无损合成）。
+    相同片源与字幕内容命中缓存时 0ms 直接返回。
+    """
+    if not src_video_path or not os.path.isfile(src_video_path):
+        raise FileNotFoundError(f"找不到视频文件：{src_video_path}")
+    clean_text = (narration_text or "").strip()
+    if not clean_text or not has_subtitle_filter():
+        return src_video_path
+
+    st = os.stat(src_video_path)
+    sig = f"v1|{os.path.basename(src_video_path)}|{st.st_size}|{st.st_mtime_ns}|{clean_text}"
+    key = hashlib.sha1(sig.encode("utf-8")).hexdigest()[:16]
+    os.makedirs(cache_dir, exist_ok=True)
+    out_path = os.path.join(cache_dir, f"sub_{key}.mp4")
+    if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+        return out_path
+
+    with _SUB_CACHE_META_LOCK:
+        lock = _SUB_CACHE_LOCKS.setdefault(key, threading.Lock())
+
+    with lock:
+        if os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+            return out_path
+        info = probe_media_info(src_video_path)
+        w = ensure_even(info.get("width") or 864, 864)
+        h = ensure_even(info.get("height") or 480, 480)
+        dur = max(1.0, float(info.get("duration") or 5.0))
+        entries = build_shot_subtitle_entries(clean_text, 0.0, max(0.3, dur - 0.04), has_tts=False)
+        if not entries:
+            return src_video_path
+
+        stage_fd, stage_path = tempfile.mkstemp(prefix=f".sub_{key}_", suffix=".mp4", dir=cache_dir)
+        os.close(stage_fd)
+        try:
+            with tempfile.TemporaryDirectory(prefix="comfy_sub_") as tmp_dir:
+                ass_path = os.path.join(tmp_dir, "captions.ass")
+                _write_ass_subtitles(entries, ass_path, w, h)
+                esc_ass = _escape_filter_path(ass_path)
+                cmd = [
+                    "ffmpeg",
+                    "-y",
+                    "-i",
+                    src_video_path,
+                    "-vf",
+                    f"ass='{esc_ass}',format=yuv420p",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-crf",
+                    "18",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    stage_path,
+                ]
+                _run_ffmpeg(cmd)
+            os.replace(stage_path, out_path)
+            _prune_sub_cache(cache_dir)
+        finally:
+            if os.path.exists(stage_path):
+                try:
+                    os.remove(stage_path)
+                except OSError:
+                    pass
+    return out_path
 
 
 def _escape_filter_path(path):
@@ -601,21 +734,9 @@ def compose_storyboard_video(
                     end_t = next_start_t - 0.08
                 else:
                     end_t = cursor + dur - 0.08
-                span = max(0.25, end_t - start_t)
-                turn_parts = [p.strip() for p in re.split(r"\s*(?:/|\|)\s*", narr) if p.strip()]
-                if len(turn_parts) >= 2 and not tts_path and span >= 1.2:
-                    weights = [max(4, len(p)) for p in turn_parts]
-                    w_sum = float(sum(weights))
-                    t_cur = start_t
-                    gap = 0.06
-                    usable = max(0.4, span - gap * (len(turn_parts) - 1))
-                    for p_idx, part_txt in enumerate(turn_parts):
-                        seg_dur = usable * (weights[p_idx] / w_sum)
-                        seg_end = end_t if p_idx == len(turn_parts) - 1 else (t_cur + seg_dur)
-                        sub_entries.append((t_cur, max(t_cur + 0.2, seg_end), part_txt))
-                        t_cur = seg_end + gap
-                else:
-                    sub_entries.append((start_t, max(start_t + 0.25, end_t), narr))
+                sub_entries.extend(
+                    build_shot_subtitle_entries(narr, start_t, end_t, has_tts=bool(tts_path))
+                )
 
             cursor += dur - (trans if idx < len(shots) - 1 and trans > 0 else 0.0)
 

@@ -51,6 +51,7 @@ from core.ffmpeg_composer import (  # noqa: E402
     has_ffmpeg,
     has_subtitle_filter,
     probe_media_info,
+    render_subtitled_video_preview,
 )
 from core.image_runner import (  # noqa: E402
     DEFAULT_SEED,
@@ -91,6 +92,7 @@ WEB_DIST_DIR = os.path.join(BASE_DIR, "web", "dist")
 WEB_INDEX_PATH = os.path.join(BASE_DIR, "web", "index.html")
 OUT_DIR = os.path.join(BASE_DIR, "outputs", "images")
 VIDEO_DIR = os.path.join(BASE_DIR, "outputs", "videos")
+SUB_VIDEO_CACHE_DIR = os.path.join(VIDEO_DIR, "_sub_cache")
 AUDIO_DIR = os.path.join(BASE_DIR, "outputs", "audio")
 TTS_DIR = os.path.join(BASE_DIR, "outputs", "tts")
 
@@ -724,6 +726,19 @@ def run_job(job_id):
                 (job.get("shot_uids") or [])[i] if i < len(job.get("shot_uids") or []) else ""
             )
             if job.get("project_id") and shot_uid and latest_item:
+                try:
+                    proj_snap = st.get_project(job["project_id"])
+                    shot_narr = ""
+                    for ps in (proj_snap or {}).get("shots") or []:
+                        if ps.get("uid") == shot_uid:
+                            shot_narr = (ps.get("narration") or "").strip()
+                            break
+                    if shot_narr and latest_item.get("path"):
+                        render_subtitled_video_preview(
+                            latest_item["path"], shot_narr, SUB_VIDEO_CACHE_DIR
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
                 st.patch_project_shot(
                     job["project_id"],
                     shot_uid,
@@ -1191,6 +1206,31 @@ class Handler(BaseHTTPRequestHandler):
                 return
             ctype, _enc = mimetypes.guess_type(name)
             self._file(os.path.join(OUT_DIR, name), ctype or "application/octet-stream")
+        elif path.startswith("/api/subtitled-video/"):
+            name = urllib.parse.unquote(path[len("/api/subtitled-video/"):])
+            if not _safe_filename(name):
+                self._json({"error": "文件名不对"}, 400)
+                return
+            src_path = os.path.join(VIDEO_DIR, name)
+            if not os.path.isfile(src_path):
+                self._json({"error": "找不到视频文件"}, 404)
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            raw_text = (qs.get("text") or [""])[0].strip()[:400]
+            target_path = src_path
+            if raw_text:
+                try:
+                    target_path = render_subtitled_video_preview(
+                        src_path, raw_text, SUB_VIDEO_CACHE_DIR
+                    )
+                except Exception:  # noqa: BLE001
+                    target_path = src_path
+            ctype, _enc = mimetypes.guess_type(name)
+            self._file(
+                target_path,
+                ctype or "video/mp4",
+                support_range=True,
+            )
         elif path.startswith("/videos/"):
             name = path[len("/videos/"):]
             if not _safe_filename(name):
