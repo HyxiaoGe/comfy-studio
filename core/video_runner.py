@@ -8,6 +8,7 @@ ComfyUI 批量分镜出片流水线 —— MiniMax H3 + FFmpeg 无损拼接
 
 import argparse
 import copy
+import math
 import os
 import random
 import re
@@ -848,6 +849,30 @@ def _aspect_selector_label(width, height):
     return min(choices, key=lambda item: abs(item[0] - ratio))[1]
 
 
+def _resolve_h3_native_canvas(width, height):
+    """按 MiniMax H3 官方 768p 原生网格（BASE_SHORT_EDGE=768, MAX_PIXELS=768*1344, step=32）计算精确尺寸。"""
+    try:
+        w = max(32, int(width or 1344))
+        h = max(32, int(height or 768))
+    except (TypeError, ValueError):
+        w, h = 1344, 768
+    ratio = w / h
+    if abs(ratio - 1.0) < 0.05:
+        return 992, 992
+    base_short = 768
+    max_pixels = 768 * 1344
+    if ratio >= 1.0:
+        nom_w, nom_h = base_short * ratio, float(base_short)
+    else:
+        nom_w, nom_h = float(base_short), base_short / ratio
+    if nom_w * nom_h > max_pixels:
+        s = math.sqrt(max_pixels / (nom_w * nom_h))
+        nom_w, nom_h = nom_w * s, nom_h * s
+    cw = max(32, round(nom_w / 32) * 32)
+    ch = max(32, round(nom_h / 32) * 32)
+    return int(cw), int(ch)
+
+
 def build_video_workflow(
     template,
     prompt,
@@ -858,6 +883,7 @@ def build_video_workflow(
     first_frame_name=None,
     filename_prefix="video/comfy_studio",
     megapixels=0.4,
+    use_turbo_lora=True,
 ):
     """基于 MiniMax H3 API 模板构建文生视频或图生视频（first_frame）工作流。"""
     wf = copy.deepcopy(template)
@@ -872,8 +898,20 @@ def build_video_workflow(
         seed_val = max(0, int(seed))
     except (TypeError, ValueError):
         seed_val = 42
+    try:
+        mp = float(megapixels or 0.4)
+    except (TypeError, ValueError):
+        mp = 0.4
+
+    if not use_turbo_lora:
+        if "140:139" in wf:
+            wf["140:139"]["inputs"]["value"] = False
+        if "140:135" in wf:
+            wf["140:135"]["inputs"]["on_true"] = ["140:127", 0]
+        wf.pop("140:134", None)
 
     aspect_label = _aspect_selector_label(width, height)
+    native_canvas = _resolve_h3_native_canvas(width, height) if mp >= 0.9 else None
     first_frame_node_id = "m2_first_frame"
     if first_frame_name:
         wf[first_frame_node_id] = {
@@ -890,11 +928,14 @@ def build_video_workflow(
         title = ((n.get("_meta") or {}).get("title") or "").lower()
         if cls == "ResolutionSelector":
             inputs["aspect_ratio"] = aspect_label
-            inputs["megapixels"] = float(megapixels or 0.4)
+            inputs["megapixels"] = mp
             inputs["multiple"] = 32
         elif cls == "PrimitiveFloat" and ("duration" in title or node_id == "140:133"):
             inputs["value"] = dur
         elif cls == "MiniMaxH3ImageToVideo":
+            if native_canvas is not None:
+                inputs["width"] = native_canvas[0]
+                inputs["height"] = native_canvas[1]
             if first_frame_name:
                 inputs["first_frame"] = [first_frame_node_id, 0]
             else:
@@ -905,6 +946,9 @@ def build_video_workflow(
             inputs["noise_seed"] = seed_val
         if isinstance(inputs.get("filename_prefix"), str):
             inputs["filename_prefix"] = filename_prefix
+
+    if native_canvas is not None:
+        wf.pop("115", None)
 
     return wf
 
@@ -926,6 +970,7 @@ def build_ref2v_workflow(
     video_vae_name=None,
     audio_vae_name=None,
     ref_image_size="match",
+    use_turbo_lora=True,
 ):
     """
     基于 MiniMax H3 Ref2VA API 模板构建多角色参考直出视频工作流：
@@ -946,8 +991,13 @@ def build_ref2v_workflow(
         seed_val = max(0, int(seed))
     except (TypeError, ValueError):
         seed_val = 42
+    try:
+        mp = float(megapixels or 0.4)
+    except (TypeError, ValueError):
+        mp = 0.4
 
     aspect_label = _aspect_selector_label(width, height)
+    native_canvas = _resolve_h3_native_canvas(width, height) if mp >= 0.9 else None
 
     if "140:127" in wf and unet_name:
         wf["140:127"]["inputs"]["unet_name"] = unet_name
@@ -958,8 +1008,8 @@ def build_ref2v_workflow(
     if "140:120" in wf and audio_vae_name:
         wf["140:120"]["inputs"]["vae_name"] = audio_vae_name
 
-    # 若检测到配套 Ref2V Turbo LoRA 则启用 8 步加速，否则优雅回退 20 步基础采样（防止缺 LoRA 报错）
-    if lora_name:
+    # 若检测到配套 Ref2V Turbo LoRA 且允许启用，则使用 8 步加速；否则走完整 20 步原生非蒸馏采样
+    if lora_name and use_turbo_lora:
         if "140:134" in wf:
             wf["140:134"]["inputs"]["lora_name"] = lora_name
         if "140:139" in wf:
@@ -978,6 +1028,9 @@ def build_ref2v_workflow(
     r2v_inputs = r2v_node.setdefault("inputs", {})
     r2v_inputs["prompt"] = (prompt or "").strip()
     r2v_inputs["ref_image_size"] = "max" if ref_image_size == "max" else "match"
+    if native_canvas is not None:
+        r2v_inputs["width"] = native_canvas[0]
+        r2v_inputs["height"] = native_canvas[1]
 
     # 清理旧的动态槽位并按 0-indexed 注入 ref_images.ref_image_0..N 与 ref_audios.ref_audio_0..M
     for k in list(r2v_inputs.keys()):
@@ -1010,7 +1063,7 @@ def build_ref2v_workflow(
         title = ((n.get("_meta") or {}).get("title") or "").lower()
         if cls == "ResolutionSelector":
             inputs["aspect_ratio"] = aspect_label
-            inputs["megapixels"] = float(megapixels or 0.4)
+            inputs["megapixels"] = mp
             inputs["multiple"] = 32
         elif cls == "PrimitiveFloat" and ("duration" in title or node_id == "140:133"):
             inputs["value"] = dur
@@ -1020,6 +1073,9 @@ def build_ref2v_workflow(
             inputs["noise_seed"] = seed_val
         if isinstance(inputs.get("filename_prefix"), str):
             inputs["filename_prefix"] = filename_prefix
+
+    if native_canvas is not None:
+        wf.pop("115", None)
 
     return wf
 

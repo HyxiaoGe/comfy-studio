@@ -135,6 +135,31 @@ def _get_comfy_caps(force=False):
     return caps
 
 
+def _resolve_h3_megapixels(override_mp=None, caps=None):
+    for cand in (override_mp, os.environ.get("H3_MEGAPIXELS")):
+        if cand is not None and str(cand).strip() != "":
+            try:
+                val = float(cand)
+                if 0.2 <= val <= 1.5:
+                    return round(val, 2)
+            except (TypeError, ValueError):
+                pass
+    if isinstance(caps, dict) and caps.get("recommended_h3_megapixels"):
+        return float(caps["recommended_h3_megapixels"])
+    return 0.4
+
+
+def _resolve_h3_use_turbo_lora(override_flag=None):
+    if isinstance(override_flag, bool):
+        return override_flag
+    env_val = (os.environ.get("H3_USE_TURBO_LORA") or "").strip().lower()
+    if env_val in ("0", "false", "no", "off"):
+        return False
+    if env_val in ("1", "true", "yes", "on"):
+        return True
+    return True
+
+
 def get_store():
     global store  # noqa: PLW0603
     with store_lock:
@@ -307,6 +332,8 @@ def new_video_job(
     resolution="720P",
     keep_audio=None,
     ref_images=None,
+    megapixels=None,
+    use_turbo_lora=None,
 ):
     job_id = uuid.uuid4().hex[:12]
     w, h = _normalize_size(width, height)
@@ -444,6 +471,8 @@ def new_video_job(
         "seed": seed,
         "width": w,
         "height": h,
+        "megapixels": megapixels,
+        "use_turbo_lora": use_turbo_lora,
         "status": "queued",
         "done": 0,
         "total": len(norm_shots),
@@ -612,14 +641,16 @@ def run_job(job_id):
         uploaded_ref_cache = {}
         uploaded_audio_cache = {}
         r2v_models = {}
+        caps = _get_comfy_caps(force=is_local_r2v) if not is_cloud else {}
+        eff_megapixels = _resolve_h3_megapixels(job.get("megapixels"), caps)
+        eff_use_turbo_lora = _resolve_h3_use_turbo_lora(job.get("use_turbo_lora"))
         if is_local_r2v:
             if not ref_paths:
                 raise RuntimeError("本地 H3 参考生视频（Ref2VA）需要至少在 Step 1 上传 1 张角色参考图")
-            caps = _get_comfy_caps(force=True)
             if not caps.get("h3_ref2v_ready"):
                 raise RuntimeError(
-                    "Windows ComfyUI 尚未检测到 MiniMax H3 Ref2VA 权重（minimax_h3_ref2va_pruned_int8_convrot.safetensors），"
-                    "请下载放入 ComfyUI\\models\\diffusion_models\\ 后按 R 刷新，或先使用「首帧图生视频 / 百炼万相」"
+                    "ComfyUI 尚未检测到 MiniMax H3 Ref2VA 权重（minimax_h3_ref2va_*.safetensors），"
+                    "请下载放入 ComfyUI/models/diffusion_models/ 后刷新，或先使用「首帧图生视频 / 百炼万相」"
                 )
             r2v_models = caps.get("h3_ref2v_models") or {}
             for rp in ref_paths[:5]:
@@ -689,11 +720,13 @@ def run_job(job_id):
                     width=job["width"],
                     height=job["height"],
                     filename_prefix=f"video/{clip_id}",
+                    megapixels=eff_megapixels,
                     unet_name=r2v_models.get("unet"),
                     lora_name=r2v_models.get("lora"),
                     clip_name=r2v_models.get("clip"),
                     video_vae_name=r2v_models.get("video_vae"),
                     audio_vae_name=r2v_models.get("audio_vae"),
+                    use_turbo_lora=eff_use_turbo_lora,
                 )
                 prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
                 entry = wait_history(COMFYUI, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
@@ -717,6 +750,8 @@ def run_job(job_id):
                     height=job["height"],
                     first_frame_name=first_frame_name,
                     filename_prefix=f"video/{clip_id}",
+                    megapixels=eff_megapixels,
+                    use_turbo_lora=eff_use_turbo_lora,
                 )
                 prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
                 entry = wait_history(COMFYUI, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
@@ -1045,6 +1080,11 @@ def health():
         "cloud_video_provider": cloud_cfg["provider"],
         "cloud_video_models": cloud_cfg["models"],
         "comfyui": "ok" if comfy_ok else "unreachable",
+        "comfyui_url": COMFYUI,
+        "gpu_name": caps.get("gpu_name", ""),
+        "vram_gb": caps.get("vram_gb", 0.0),
+        "h3_megapixels": _resolve_h3_megapixels(None, caps),
+        "h3_use_turbo_lora": _resolve_h3_use_turbo_lora(None),
         "ffmpeg": has_ffmpeg(),
         "nvenc": detect_nvenc(),
         "subtitle_filter": has_subtitle_filter(),
@@ -1720,6 +1760,8 @@ class Handler(BaseHTTPRequestHandler):
         project_id = data.get("project_id") if isinstance(data.get("project_id"), str) else ""
         raw_uids = data.get("shot_uids") if isinstance(data.get("shot_uids"), list) else []
         default_audio = provider != "bailian"
+        raw_mp = data.get("megapixels")
+        raw_use_lora = data.get("use_turbo_lora")
         job = new_video_job(
             cleaned_shots,
             seed=seed,
@@ -1733,6 +1775,8 @@ class Handler(BaseHTTPRequestHandler):
             resolution=data.get("resolution") or "720P",
             keep_audio=bool(data.get("keep_audio", default_audio)),
             ref_images=ref_images,
+            megapixels=raw_mp,
+            use_turbo_lora=raw_use_lora if isinstance(raw_use_lora, bool) else None,
         )
         self._json({"job_id": job["id"]}, 202)
 
@@ -1884,7 +1928,7 @@ def main(argv=None):
     ap.add_argument("--db", default=None, help="SQLite 数据库文件路径")
     args = ap.parse_args(argv)
 
-    COMFYUI = args.comfyui
+    COMFYUI = (os.environ.get("COMFYUI_URL") or "").strip() or args.comfyui
     WORKFLOW_PATH = args.workflow or os.path.join(BASE_DIR, "workflows", "sdxl_image_api.json")
     OUT_DIR = args.out_dir or os.path.join(BASE_DIR, "outputs", "images")
     COMPOSED_DIR = os.path.join(BASE_DIR, "outputs", "composed")

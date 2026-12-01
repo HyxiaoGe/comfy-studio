@@ -61,9 +61,12 @@ def _pick_first_matching(items, predicates):
 
 
 def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
-    """探测 ComfyUI 已安装的 Kontext / MiniMax H3 Ref2VA / SDXL / LoRA 权重文件，用于自动解锁工作流。"""
+    """探测 ComfyUI 已安装的 Kontext / MiniMax H3 Ref2VA / SDXL / LoRA 权重文件与显卡显存，用于自动解锁工作流与原生分辨率。"""
     base = server.rstrip("/")
     empty = {
+        "gpu_name": "",
+        "vram_gb": 0.0,
+        "recommended_h3_megapixels": 0.4,
         "kontext_ready": False,
         "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": "", "turbo_lora": ""},
         "h3_ref2v_ready": False,
@@ -78,6 +81,21 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
         "checkpoints": [],
         "loras": [],
     }
+    gpu_name = ""
+    vram_gb = 0.0
+    try:
+        stats = http_json("GET", f"{base}/system_stats", timeout=timeout)
+        devs = (stats or {}).get("devices") or []
+        if devs and isinstance(devs[0], dict):
+            raw_name = str(devs[0].get("name") or "")
+            # e.g. "cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync"
+            gpu_name = raw_name.split(" : ")[0].replace("cuda:0 ", "").strip()
+            vram_total = float(devs[0].get("vram_total") or 0)
+            if vram_total > 0:
+                vram_gb = round(vram_total / (1024 ** 3), 1)
+    except Exception:  # noqa: BLE001
+        pass
+
     try:
         def get_list(cls_name, key):
             info = http_json("GET", f"{base}/object_info/{cls_name}", timeout=timeout)
@@ -123,13 +141,17 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
     r2v_unet = _pick_first_matching(
         unets,
         [
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "pruned" not in s and "int8" in s,
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "pruned" not in s,
             lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "int8" in s,
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "fp8" in s,
             lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s),
         ],
     )
     r2v_lora = _pick_first_matching(
         loras,
         [
+            lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "turbo" in s and "v1.1" in s,
             lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s) and "turbo" in s,
             lambda s: "minimax_h3" in s and ("ref2v" in s or "r2v" in s),
         ],
@@ -140,13 +162,17 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
     )
     h3_vvae = _pick_first_matching(
         vaes,
-        [lambda s: "minimax_h3" in s and "video" in s],
+        [
+            lambda s: "minimax_h3" in s and "video" in s and "fp16" in s,
+            lambda s: "minimax_h3" in s and "video" in s,
+        ],
     )
     h3_avae = _pick_first_matching(
         vaes,
         [lambda s: "minimax_h3" in s and "audio" in s],
     )
     h3_ref2v_ready = bool(r2v_unet and h3_clip and h3_vvae and h3_avae)
+    rec_mp = 1.0 if vram_gb >= 20.0 else 0.4
 
     img_ckpts = [c for c in ckpts if "ace_step" not in c.lower()]
     preferred_sdxl = _pick_first_matching(
@@ -160,6 +186,9 @@ def probe_comfy_capabilities(server=DEFAULT_SERVER, timeout=4):
     )
     img_loras = [l for l in loras if "minimax_h3" not in l.lower()]
     return {
+        "gpu_name": gpu_name,
+        "vram_gb": vram_gb,
+        "recommended_h3_megapixels": rec_mp,
         "kontext_ready": kontext_ready,
         "kontext_models": {
             "unet": k_unet,
