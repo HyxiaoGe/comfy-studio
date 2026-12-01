@@ -282,6 +282,8 @@ def _upgrade_framing_for_speech(scene_text, ref_count=1):
             s,
             flags=re.I,
         )
+    # 软化首帧静图描述里的静态伸手指指点点（pointing at），避免开场 0 秒两人同时僵硬伸手指同一方向
+    s = re.sub(r"\bpointing\s+at\b", "looking attentively at", s, flags=re.I)
     s = re.sub(r"\bsilhouetted\b", "warmly lit on their faces", s, flags=re.I)
     s = re.sub(
         r",?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos)\b",
@@ -469,8 +471,16 @@ def build_video_prompt(
                     if anum
                     else "in a clear natural conversational voice"
                 )
+                if other_num:
+                    body_cue = (
+                        f"tilts their head slightly with a restrained open-palm gesture while <Subject {other_num}> stands relaxed with hands down watching quietly (never pointing simultaneously)"
+                        if t_idx == 0
+                        else "nods animatedly with a relaxed shrug while keeping hands natural and un-mirrored"
+                    )
+                else:
+                    body_cue = "shifts posture subtly with relaxed natural body language"
                 spoken_sentences.append(
-                    f"{lead_word} <Subject {cnum}> ({spk_id}) {gaze_dir}, gestures toward it naturally, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
+                    f"{lead_word} <Subject {cnum}> ({spk_id}) {gaze_dir}, {body_cue}, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
                 )
 
             if eff_ref_count >= 2 and len(spoken_char_nums) == 1:
