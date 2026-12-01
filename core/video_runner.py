@@ -252,13 +252,19 @@ def plan_h3_shot_dialogue(
     }
 
 
+STATIONARY_PROP_RE = re.compile(
+    r"\b(?:stall|cart|griddle|vendor|counter|table|stove|pan|wok|crepe|desk|bench|window|booth|stand|shop)\b",
+    flags=re.I,
+)
+
+
 def _upgrade_framing_for_speech(scene_text, ref_count=1):
-    """开口说台词的镜头：升级远景/纯背影为斜侧近中景让观众看清侧脸口型，但严禁把人物视线拧向镜头打破第四面墙。"""
+    """开口说台词的镜头：升级远景/纯背影为斜侧近中景，且在摊位/台面等固定交互物前自动驻足围观，防止边说边走过头把摊位甩出画面。"""
     s = (scene_text or "").strip().strip(" ,.")
     if not s:
         if ref_count >= 2:
-            return "A medium waist-up two-shot captured from a three-quarter side angle frames <Subject 1> and <Subject 2> conversing naturally within the scene"
-        return "A medium chest-up shot captured from a three-quarter side angle frames <Subject 1> engaged naturally in the scene"
+            return "A medium waist-up two-shot captured from a three-quarter side angle frames <Subject 1> and <Subject 2> standing and conversing naturally within the scene"
+        return "A medium chest-up shot captured from a three-quarter side angle frames <Subject 1> standing engaged naturally in the scene"
 
     target_framing = "Medium waist-up two-shot" if ref_count >= 2 else "Medium chest-up shot"
     s = re.sub(
@@ -268,7 +274,14 @@ def _upgrade_framing_for_speech(scene_text, ref_count=1):
         flags=re.I,
     )
     s = re.sub(r"\bfrom\s+behind\b", "captured from a three-quarter side angle", s, flags=re.I)
-    s = re.sub(r"\bwalking\s+away\b", "standing and conversing", s, flags=re.I)
+    s = re.sub(r"\bwalking\s+away\b", "standing stationary and conversing", s, flags=re.I)
+    if STATIONARY_PROP_RE.search(s):
+        s = re.sub(
+            r"\b(?:stepping\s+forward|walking\s+(?:forward|slowly|toward|along|down|past)|strolling(?:\s+past)?)\b",
+            "standing stationary right beside the stall",
+            s,
+            flags=re.I,
+        )
     s = re.sub(r"\bsilhouetted\b", "warmly lit on their faces", s, flags=re.I)
     s = re.sub(
         r",?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos)\b",
@@ -411,6 +424,20 @@ def build_video_prompt(
                 else:
                     framed_scene = f"Medium chest-up shot of <Subject 1> with clear facial visibility, {framed_scene}"
 
+            has_stationary_prop = bool(STATIONARY_PROP_RE.search(framed_scene))
+            if has_stationary_prop:
+                eff_cam_sentence = (
+                    "The camera holds a steady framing keeping both the characters and the stall clearly in view, with a subtle slow push-in."
+                    if motion_key in ("pan_left", "pan_right", "zoom_in")
+                    else h3_cam_sentence
+                )
+                anchor_clause = (
+                    " They remain standing right beside the stall throughout the entire shot without walking past it, keeping the sizzling griddle clearly visible in the foreground."
+                )
+            else:
+                eff_cam_sentence = h3_cam_sentence
+                anchor_clause = ""
+
             spoken_sentences = []
             spoken_char_nums = {t["char_num"] for t in turns}
             for t_idx, t in enumerate(turns):
@@ -423,11 +450,18 @@ def build_video_prompt(
 
                 lead_word = "At the start of the shot," if t_idx == 0 else "Immediately afterward,"
                 if other_num:
-                    gaze_dir = (
-                        f"watches the action in front of them and glances naturally toward <Subject {other_num}> without looking into the camera lens"
-                        if t_idx == 0
-                        else f"looks from the scene in front of them toward <Subject {other_num}> without looking into the camera lens"
-                    )
+                    if has_stationary_prop:
+                        gaze_dir = (
+                            f"leans slightly toward the sizzling griddle watching the food being made and glances at <Subject {other_num}> without looking into the camera lens"
+                            if t_idx == 0
+                            else f"looks down at the steaming food on the stall and turns excitedly toward <Subject {other_num}> without looking into the camera lens"
+                        )
+                    else:
+                        gaze_dir = (
+                            f"watches the action in front of them and glances naturally toward <Subject {other_num}> without looking into the camera lens"
+                            if t_idx == 0
+                            else f"looks from the scene in front of them toward <Subject {other_num}> without looking into the camera lens"
+                        )
                 else:
                     gaze_dir = "keeps a natural in-world eye-line on the scene in front of them without looking into the camera lens"
                 voice_ref_phrase = (
@@ -436,7 +470,7 @@ def build_video_prompt(
                     else "in a clear natural conversational voice"
                 )
                 spoken_sentences.append(
-                    f"{lead_word} <Subject {cnum}> ({spk_id}) {gaze_dir}, gestures naturally, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
+                    f"{lead_word} <Subject {cnum}> ({spk_id}) {gaze_dir}, gestures toward it naturally, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
                 )
 
             if eff_ref_count >= 2 and len(spoken_char_nums) == 1:
@@ -447,7 +481,7 @@ def build_video_prompt(
                 )
 
             shot_one = (
-                f"[Shot 1] {framed_scene}. {h3_cam_sentence} "
+                f"[Shot 1] {framed_scene}.{anchor_clause} {eff_cam_sentence} "
                 f"{' '.join(spoken_sentences)}"
             )
         else:

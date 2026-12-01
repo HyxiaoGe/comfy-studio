@@ -270,7 +270,7 @@ def generate_storyboard(
             "【角色英文原声对白 + 中文字幕模式要求】\n"
             "1. 本片不使用画外音解说，全部采用剧中人物开口说英文原声台词（贴合角色原本性格口癖，例如老白严谨冷幽默、小粉美式街头口语 Yo Mr. White 等）！\n"
             "2. 凡是有角色开口说话的镜头，`prompt` 请采用侧面或斜前方的近中景/特写（`Medium waist-up two-shot` / `Medium close-up from a three-quarter side angle`），既让观众能看清人物侧脸/半侧脸的嘴部口型，又保证人物视线自然落在眼前的事物（如摊位食物）或对话同伴身上，严禁打破第四面墙盯看镜头（never look directly at the camera）！\n"
-            "3. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的闭嘴倾听微表情，且 `Audio:` 中只写纯物理环境音（严禁写 dialogue/speech 或 no speech）；\n"
+            "3. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的闭嘴倾听微表情，且 `Audio:` 中只写纯物理环境音（严禁写 dialogue/speech 或 no speech）；若围绕固定摊位/台面/道具交谈，人物必须停步驻足在摊位旁（`standing right beside the stall`），运镜选 `static` 或 `zoom_in`，严禁边说边往前走过头把摊位甩在身后！\n"
             "4. 单镜 5 秒时长有限，优先一镜一人说一句核心台词（6~12 个英文单词），最多两人极短促接话（合计不超过 14 个词），确保从容说完不断句。\n"
         )
     elif norm_dlg_mode == "dialogue_zh":
