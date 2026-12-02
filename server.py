@@ -377,17 +377,27 @@ def public_actor(actor):
 _LEGACY_IMAGE_MODEL = "qwen-image-2.0-pro"  # 改默认模型前生成的候选都来自它
 
 
+def _staging_meta(fn):
+    side = os.path.join(STAGING_DIR, str(fn) + ".json")
+    if _safe_filename(str(fn)) and os.path.isfile(side):
+        try:
+            with open(side, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+    return {}
+
+
+def _write_staging_meta(fn, meta):
+    with open(os.path.join(STAGING_DIR, fn + ".json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+
+
 def portrait_source(filename):
     """读取候选图的来源记录（模型 / 画风 / 方式）；旧文件没有记录时按文件名与历史默认值推断。"""
     fn = str(filename or "")
-    meta = {}
-    side = os.path.join(STAGING_DIR, fn + ".json")
-    if _safe_filename(fn) and os.path.isfile(side):
-        try:
-            with open(side, "r", encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
-            meta = {}
+    meta = _staging_meta(fn)
     if not meta.get("model"):
         m = re.search(r"(qwen-image-[\w.-]+?)(?:\.png|\.jpg|$)", fn)
         meta["model"] = m.group(1) if m else _LEGACY_IMAGE_MODEL
@@ -396,11 +406,14 @@ def portrait_source(filename):
     mode_label = "换造型" if meta.get("mode") == "edit" else ""
     parts = [meta["model"]] + [x for x in (style_label, mode_label) if x]
     return {"model": meta["model"], "style": style, "mode": meta.get("mode") or "create",
-            "label": " · ".join(parts)}
+            "label": " · ".join(parts), "template_id": meta.get("template_id") or ""}
 
 
-def list_portrait_candidates(limit=60):
-    """列出 staging 里 7 天内生成过的 AI 定妆照候选（刷新页面也能找回，不用重新花钱生成）。"""
+def list_portrait_candidates(limit=60, template_id="", show_all=False):
+    """
+    列出 staging 里 7 天内生成过的 AI 定妆照候选（刷新页面也能找回，不用重新花钱生成）。
+    默认只返回同一个角色模板下生成的候选（空白新建 = 无模板）；show_all=True 返回全部。
+    """
     if not os.path.isdir(STAGING_DIR):
         return []
     items = []
@@ -413,9 +426,45 @@ def list_portrait_candidates(limit=60):
                 pass
     items.sort(reverse=True)
     used = {a.get("image_filename") for a in get_store().list_actors()}
-    return [{"filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used,
-             "source": portrait_source(fn)["label"]}
-            for mt, fn in items[:limit]]
+    out = []
+    for mt, fn in items:
+        src = portrait_source(fn)
+        if not show_all and src["template_id"] != (template_id or ""):
+            continue
+        out.append({"filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used,
+                    "source": src["label"], "templateId": src["template_id"]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def list_voice_candidates(limit=30, template_id="", show_all=False):
+    """列出 staging 里 7 天内 AI 设计过的音色（试音音频 + 声音描述），按角色模板过滤。"""
+    if not os.path.isdir(STAGING_DIR):
+        return []
+    items = []
+    for fn in os.listdir(STAGING_DIR):
+        if fn.startswith("voice_vd_") and fn.lower().endswith(".wav"):
+            try:
+                items.append((os.path.getmtime(os.path.join(STAGING_DIR, fn)), fn))
+            except OSError:
+                pass
+    items.sort(reverse=True)
+    used = {a.get("audio_filename") for a in get_store().list_actors()}
+    out = []
+    for mt, fn in items:
+        meta = _staging_meta(fn)
+        if not show_all and (meta.get("template_id") or "") != (template_id or ""):
+            continue
+        out.append({
+            "filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used,
+            "duration": round(float(probe_media_info(os.path.join(STAGING_DIR, fn)).get("duration") or 0.0), 2),
+            "voiceId": meta.get("voice_id") or "", "voicePrompt": meta.get("voice_prompt") or "",
+            "previewText": meta.get("preview_text") or "",
+        })
+        if len(out) >= limit:
+            break
+    return out
 
 
 _templates_cache = {"mtime": 0.0, "data": []}
@@ -2247,7 +2296,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/actors":
             self._json({"actors": [public_actor(a) for a in get_store().list_actors()]})
         elif path == "/api/actors/portrait-candidates":
-            self._json({"candidates": list_portrait_candidates()})
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._json({"candidates": list_portrait_candidates(
+                template_id=(qs.get("template_id") or [""])[0],
+                show_all=(qs.get("all") or ["0"])[0] == "1")})
+        elif path == "/api/actors/voice-candidates":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._json({"candidates": list_voice_candidates(
+                template_id=(qs.get("template_id") or [""])[0],
+                show_all=(qs.get("all") or ["0"])[0] == "1")})
         elif path == "/api/actor-templates":
             self._json({
                 "templates": load_actor_templates(),
@@ -2617,7 +2674,8 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(STAGING_DIR, fn), "wb") as f:
                 f.write(blob)
             with open(os.path.join(STAGING_DIR, fn + ".json"), "w", encoding="utf-8") as f:
-                json.dump({"model": model, "style": style, "mode": mode, "created_at": time.time()}, f, ensure_ascii=False)
+                json.dump({"model": model, "style": style, "mode": mode, "created_at": time.time(),
+                           "template_id": str(data.get("template_id") or ""), "prompt": text}, f, ensure_ascii=False)
             out.append({"filename": fn, "url": _studio_asset_url("staging", fn), "source": portrait_source(fn)["label"]})
         self._json({"candidates": out, "mode": mode, "style": style, "model": model})
 
@@ -2644,6 +2702,11 @@ class Handler(BaseHTTPRequestHandler):
         with open(fpath, "wb") as f:
             f.write(res["wav"])
         dur = round(float(probe_media_info(fpath).get("duration") or 0.0), 2)
+        _write_staging_meta(fn, {
+            "voice_id": res["voice_id"], "target_model": res["target_model"],
+            "voice_prompt": str(data.get("voice_prompt") or ""), "preview_text": str(data.get("preview_text") or ""),
+            "template_id": str(data.get("template_id") or ""), "created_at": time.time(),
+        })
         self._json({
             "audioFilename": fn,
             "audioUrl": _studio_asset_url("staging", fn),
@@ -2711,6 +2774,8 @@ class Handler(BaseHTTPRequestHandler):
         if aud_fn and not aud_dur:
             aud_dur = round(float(probe_media_info(os.path.join(ACTOR_DIR, aud_fn)).get("duration") or 0.0), 2)
         profile = {k: (data[k] if data.get(k) is not None else (existing or {}).get(k, "")) for k in ACTOR_PROFILE_KEYS}
+        if aud_fn and aud_fn.startswith("voice_vd_") and not profile.get("voice_id"):
+            profile["voice_id"] = _staging_meta(aud_fn).get("voice_id") or ""
         if img_fn != (existing or {}).get("image_filename"):
             if data.get("image_base64"):
                 profile["image_source"] = "本地上传"

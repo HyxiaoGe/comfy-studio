@@ -171,17 +171,30 @@ function ActorForm({
   const [source, setSource] = useState(aiAvailable ? 'ai' : 'video'); // ai | video | upload
   const [candidates, setCandidates] = useState([]);
   const [recent, setRecent] = useState([]);
+  const [recentVoices, setRecentVoices] = useState([]);
+  const [showAllRecent, setShowAllRecent] = useState(false);
   const [editPrompt, setEditPrompt] = useState('');
+  const { playingKey: playingVoice, toggle: toggleVoice } = useAudioPreview();
 
-  const loadRecent = () =>
-    fetch('/api/actors/portrait-candidates')
+  // 最近生成的候选默认只看「同一个角色模板」下的（空白新建 = 无模板），避免不同角色的图混在一起
+  const recentQuery = () =>
+    `template_id=${encodeURIComponent(form.templateId || '')}${showAllRecent ? '&all=1' : ''}`;
+  const loadRecent = () => {
+    const q = recentQuery();
+    fetch(`/api/actors/portrait-candidates?${q}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => d && setRecent(d.candidates || []))
       .catch(() => {});
+    fetch(`/api/actors/voice-candidates?${q}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setRecentVoices(d.candidates || []))
+      .catch(() => {});
+  };
 
   useEffect(() => {
     loadRecent();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.templateId, showAllRecent]);
 
   // 表单草稿自动保存：刷新页面后可以继续，不丢已经填好的内容和已选的候选图
   useEffect(() => {
@@ -300,6 +313,7 @@ function ActorForm({
         mode,
         prompt,
         style: form.artStyle || defaultArtStyle,
+        template_id: form.templateId || '',
         n: 4,
         ref_image_filename: mode === 'edit' ? form.imageFilename : undefined,
       });
@@ -331,6 +345,7 @@ function ActorForm({
       const res = await postJson('/api/actors/design-voice', {
         voice_prompt: form.voicePrompt.trim(),
         preview_text: line,
+        template_id: form.templateId || '',
       });
       patch({
         audioFilename: res.audioFilename,
@@ -338,7 +353,8 @@ function ActorForm({
         audioDuration: res.audioDuration,
         voiceId: res.voiceId,
       });
-      pushToast(`已生成原创音色（${res.audioDuration}s），试听满意就保存`, 'success');
+      loadRecent();
+      pushToast(`已生成原创音色（${res.audioDuration}s），试听满意就保存（7 天内可在「最近设计的音色」里找回）`, 'success');
     } catch (e) {
       pushToast(`音色设计失败：${e.message}`, 'error');
     } finally {
@@ -490,11 +506,6 @@ function ActorForm({
                       }`}
                     >
                       <img src={c.url} alt="候选" className="w-full h-full object-cover" />
-                      {c.source ? (
-                        <span className="absolute bottom-0 inset-x-0 bg-black/60 px-1 py-0.5 text-[9.5px] text-slate-200 truncate">
-                          {c.source}
-                        </span>
-                      ) : null}
                       {picked ? (
                         <span className="absolute top-1 right-1 rounded-full bg-emerald-500 p-0.5">
                           <Check className="w-3 h-3 text-white" />
@@ -505,9 +516,29 @@ function ActorForm({
                 })}
               </div>
             ) : null}
+            {!recent.filter((r) => !candidates.some((c) => c.filename === r.filename)).length ? (
+              <button
+                type="button"
+                onClick={() => setShowAllRecent((v) => !v)}
+                className="text-[10.5px] text-slate-500 hover:text-slate-300 cursor-pointer"
+              >
+                {showAllRecent ? '只看本角色的候选' : '这个角色还没有生成过候选 · 看全部角色的候选'}
+              </button>
+            ) : null}
             {recent.filter((r) => !candidates.some((c) => c.filename === r.filename)).length ? (
               <div className="space-y-1">
-                <span className="text-[10.5px] text-slate-500">最近 7 天生成过的候选（刷新也不会丢，点一张直接用，不再花钱）</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-slate-500">
+                    {showAllRecent ? '最近 7 天生成过的全部候选' : '这个角色最近 7 天生成过的候选'}（点一张直接用，不再花钱）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllRecent((v) => !v)}
+                    className="text-[10.5px] text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                  >
+                    {showAllRecent ? '只看本角色' : '看全部'}
+                  </button>
+                </div>
                 <div className="flex gap-1.5 overflow-x-auto pb-1">
                   {recent
                     .filter((r) => !candidates.some((c) => c.filename === r.filename))
@@ -524,10 +555,9 @@ function ActorForm({
                           }`}
                         >
                           <img src={c.url} alt="候选" loading="lazy" className="w-full h-full object-cover" />
-                          <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[8.5px] text-slate-300 text-center truncate px-0.5">
-                            {c.used ? '已用 · ' : ''}
-                            {(c.source || '').split(' · ')[0].replace('qwen-image-', '')}
-                          </span>
+                          {c.used ? (
+                            <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[9px] text-slate-300 text-center">已用</span>
+                          ) : null}
                         </button>
                       );
                     })}
@@ -560,6 +590,60 @@ function ActorForm({
               {busy === 'voice' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Mic className="w-3 h-3" />}
               <span>{busy === 'voice' ? '设计音色中（约 20 秒）…' : form.audioFilename ? '重新设计音色' : '设计音色并试听'}</span>
             </button>
+            {recentVoices.length ? (
+              <div className="space-y-1">
+                <span className="text-[10.5px] text-slate-500">
+                  {showAllRecent ? '最近 7 天设计过的全部音色' : '这个角色最近 7 天设计过的音色'}（试听后点「用这个」，不再花钱）
+                </span>
+                {recentVoices.map((v) => {
+                  const picked = form.audioFilename === v.filename;
+                  return (
+                    <div
+                      key={v.filename}
+                      className={`flex items-center gap-2 rounded-lg border px-2 py-1.5 ${
+                        picked ? 'border-emerald-400/60 bg-emerald-500/10' : 'border-slate-800 bg-[#090d14]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleVoice(v.filename, v.url)}
+                        className="rounded-full border border-emerald-500/40 bg-emerald-500/10 p-1 text-emerald-200 cursor-pointer"
+                      >
+                        {playingVoice === v.filename ? (
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                        ) : (
+                          <Play className="w-2.5 h-2.5 fill-current" />
+                        )}
+                      </button>
+                      <span className="text-[10.5px] text-slate-400 tabular-nums shrink-0">
+                        {new Date(v.createdAt * 1000).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                        {' · '}
+                        {v.duration}s
+                      </span>
+                      <span className="flex-1 min-w-0 truncate text-[10.5px] text-slate-500" title={v.voicePrompt || v.previewText}>
+                        {v.voicePrompt || v.previewText || '（旧版本未记录描述）'}
+                      </span>
+                      {v.used ? <span className="text-[10px] text-slate-500 shrink-0">已用</span> : null}
+                      <button
+                        type="button"
+                        disabled={picked}
+                        onClick={() =>
+                          patch({
+                            audioFilename: v.filename,
+                            audioUrl: v.url,
+                            audioDuration: v.duration,
+                            voiceId: v.voiceId || '',
+                          })
+                        }
+                        className="rounded-md border border-slate-700 px-2 py-0.5 text-[10.5px] text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {picked ? '已选' : '用这个'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         </div>
       ) : source === 'video' ? (
@@ -726,18 +810,15 @@ function ActorForm({
       <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3">
         <div className="relative aspect-square rounded-lg border border-slate-800 bg-black overflow-hidden flex items-center justify-center">
           {form.imageUrl ? (
-            <img src={form.imageUrl} alt="定妆照" className="w-full h-full object-cover" />
+            <img
+              src={form.imageUrl}
+              alt="定妆照"
+              title={form.imageSource ? `定妆照来源：${form.imageSource}` : ''}
+              className="w-full h-full object-cover"
+            />
           ) : (
             <span className="text-[10px] text-slate-600">待选定妆照</span>
           )}
-          {form.imageUrl && form.imageSource ? (
-            <span
-              title={`定妆照来源：${form.imageSource}`}
-              className="absolute bottom-0 inset-x-0 bg-black/65 px-1 py-0.5 text-[9px] text-slate-200 truncate"
-            >
-              {form.imageSource}
-            </span>
-          ) : null}
         </div>
         <div className="space-y-2 min-w-0">
           <input
@@ -1175,20 +1256,17 @@ export default function AssetLibraryModal({
                     >
                       <div className="relative aspect-square bg-black">
                         {a.imageUrl ? (
-                          <img src={a.imageUrl} alt={a.name} className="w-full h-full object-cover" />
+                          <img
+                            src={a.imageUrl}
+                            alt={a.name}
+                            title={a.imageSource ? `定妆照来源：${a.imageSource}` : ''}
+                            className="w-full h-full object-cover"
+                          />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-[11px] text-slate-600">
                             无头像
                           </div>
                         )}
-                        {a.imageSource ? (
-                          <span
-                            title={`定妆照来源：${a.imageSource}`}
-                            className="absolute top-1.5 left-1.5 max-w-[85%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[9.5px] text-slate-200"
-                          >
-                            {a.imageSource}
-                          </span>
-                        ) : null}
                         {a.hasVoice ? (
                           <button
                             type="button"

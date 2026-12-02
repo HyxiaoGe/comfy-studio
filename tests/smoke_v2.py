@@ -1179,6 +1179,41 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertTrue([c for c in rc["candidates"] if c["filename"] == pick][0]["used"])
         http("DELETE", "/api/actors/" + act["id"])
 
+    def test_06_candidates_scoped_by_template_and_voices_listed(self):
+        code, r = http("POST", "/api/actors/generate-portraits",
+                       body={"prompt": "王爷", "template_id": "tpl_prince", "n": 2})
+        self.assertEqual(code, 200, r)
+        mine = {c["filename"] for c in r["candidates"]}
+        code, blank = http("GET", "/api/actors/portrait-candidates?template_id=")
+        code, prince = http("GET", "/api/actors/portrait-candidates?template_id=tpl_prince")
+        code, ceo = http("GET", "/api/actors/portrait-candidates?template_id=tpl_ceo")
+        code, every = http("GET", "/api/actors/portrait-candidates?all=1")
+        self.assertEqual({c["filename"] for c in prince["candidates"]}, mine)
+        self.assertFalse(mine & {c["filename"] for c in blank["candidates"]})
+        self.assertFalse(mine & {c["filename"] for c in ceo["candidates"]})
+        self.assertTrue(mine <= {c["filename"] for c in every["candidates"]})
+        code, v = http("POST", "/api/actors/design-voice", body={
+            "voice_prompt": "低沉威严的青年男声", "preview_text": "本王说过，这王府里，她的话就是本王的话。",
+            "template_id": "tpl_prince"})
+        self.assertEqual(code, 200, v)
+        code, vc = http("GET", "/api/actors/voice-candidates?template_id=tpl_prince")
+        hit = [x for x in vc["candidates"] if x["filename"] == v["audioFilename"]]
+        self.assertEqual(len(hit), 1)
+        self.assertEqual(hit[0]["voicePrompt"], "低沉威严的青年男声")
+        self.assertEqual(hit[0]["voiceId"], v["voiceId"])
+        code, vb = http("GET", "/api/actors/voice-candidates?template_id=")
+        self.assertFalse([x for x in vb["candidates"] if x["filename"] == v["audioFilename"]])
+        # 旧版本没有记录的音色归在「空白新建」下，仍能找回
+        stg = os.path.join(OUTPUTS, "assets", "_staging")
+        shutil.copy(os.path.join(stg, v["audioFilename"]), os.path.join(stg, "voice_vd_legacy0000.wav"))
+        code, vb = http("GET", "/api/actors/voice-candidates?template_id=")
+        self.assertTrue([x for x in vb["candidates"] if x["filename"] == "voice_vd_legacy0000.wav"])
+        # 入库时没传 voice_id，也会从来源记录里补上
+        code, a = http("POST", "/api/actors", body={"name": "萧承渊", "image_filename": sorted(mine)[0],
+                                                    "audio_filename": v["audioFilename"], "template_id": "tpl_prince"})
+        self.assertEqual(a["actor"]["voiceId"], v["voiceId"])
+        http("DELETE", "/api/actors/" + a["actor"]["id"])
+
     def test_04_paid_candidates_kept_7_days(self):
         from core.asset_library import prune_staging
         d = tempfile.mkdtemp(dir=TMP)
