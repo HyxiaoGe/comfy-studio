@@ -377,6 +377,14 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
             </button>
           </div>
 
+          <p className="text-[10px] text-slate-500">
+            云端回传通道：
+            {gpu.ossRelay ? (
+              <span className="text-emerald-300">阿里云 OSS 中转（快）</span>
+            ) : (
+              <span className="text-amber-300">SSH 隧道（约 20KB/s，未配置 OSS）</span>
+            )}
+          </p>
           {gpu.bootError ? (
             <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
               {gpu.bootError}

@@ -530,6 +530,16 @@ class GpuManager:
             time.sleep(min(2.0, self.boot_poll_sec))
         raise RuntimeError("隧道已建立，但云端 ComfyUI 在限定时间内未响应 /system_stats")
 
+    def is_tunnel_url(self, url):
+        return (url or "").rstrip("/") == f"http://127.0.0.1:{TUNNEL_LOCAL_PORT}"
+
+    def remote_exec(self, command, timeout=300):
+        """在当前在线的 AutoDL 实例上执行一条 shell 命令，返回 (returncode, stdout, stderr)。"""
+        host, port, user = self.ssh_target()
+        if not host or not port or self.power_state != "online":
+            raise RuntimeError("云端实例不在线，无法执行远程命令")
+        return self._run(self._ssh_base(host, port, user, connect_timeout=10) + [command], timeout)
+
     # -------------------- 唤醒 / 切换 / 关机 --------------------
 
     def _boot_autodl(self):

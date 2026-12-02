@@ -89,6 +89,7 @@ def start_server(extra_env=None):
         "DEEPSEEK_API_KEY": "", "LLM_API_KEY": "", "AGENT_API_KEY": "",
         "AUTODL_API_TOKEN": "", "LOCAL_COMFYUI_URL": "http://127.0.0.1:9",
         "AGENT_FAKE_LLM": "tests.fake_agent_llm",
+        "ALIYUN_ACCESS_KEY_ID": "", "ALIYUN_ACCESS_KEY_SECRET": "", "OSS_BUCKET": "", "OSS_RELAY_ENABLED": "0",
         "PYTHONPATH": ROOT,
     })
     env.update(extra_env or {})
@@ -902,6 +903,77 @@ class P5PipelineProgress(unittest.TestCase):
             http("POST", "/api/gpu/config", body={"local_comfyui_url": "http://127.0.0.1:9"})
             fake.close()
 
+class P6OssRelay(unittest.TestCase):
+    CFG_ENV = {"ALIYUN_ACCESS_KEY_ID": "AKID", "ALIYUN_ACCESS_KEY_SECRET": "SECRET",
+               "OSS_ENDPOINT": "https://oss-cn-shenzhen.aliyuncs.com", "OSS_BUCKET": "ComfyUI-Studio"}
+
+    def _cfg(self):
+        from core.oss_relay import get_oss_config
+        return get_oss_config(self.CFG_ENV)
+
+    def test_01_presign_v1(self):
+        import base64 as b64
+        import hashlib as hl
+        import hmac as hm
+        import urllib.parse as up
+        from core.oss_relay import presign_url
+        cfg = self._cfg()
+        self.assertEqual(cfg["bucket"], "comfyui-studio")
+        url = presign_url("PUT", "comfy-relay/a b.mp4", expires_in=600, content_type="video/mp4", cfg=cfg, now=1000)
+        u = up.urlsplit(url)
+        self.assertEqual(u.netloc, "comfyui-studio.oss-cn-shenzhen.aliyuncs.com")
+        self.assertEqual(u.path, "/comfy-relay/a%20b.mp4")
+        q = dict(up.parse_qsl(u.query))
+        want = b64.b64encode(hm.new(b"SECRET", b"PUT\n\nvideo/mp4\n1600\n/comfyui-studio/comfy-relay/a b.mp4",
+                                    hl.sha1).digest()).decode()
+        self.assertEqual(q, {"OSSAccessKeyId": "AKID", "Expires": "1600", "Signature": want})
+
+    def test_02_relay_download_and_cleanup(self):
+        import core.oss_relay as orl
+        cfg = self._cfg()
+        cmds, deleted = [], []
+        out_dir = tempfile.mkdtemp(dir=TMP)
+        entry = {"outputs": {"92": {"images": [{"filename": "x_00001_.mp4", "subfolder": "video", "type": "output"}]}}}
+        orig = (orl.download_to, orl.delete_object)
+        try:
+            orl.download_to = lambda key, path, progress_cb=None, cfg=None: (open(path, "wb").write(b"vid"), path)[1]
+            orl.delete_object = lambda key, cfg=None: deleted.append(key) or True
+            saved = orl.relay_download_outputs(lambda c, t: (cmds.append(c), (0, "", ""))[1], entry, out_dir,
+                                               "job_v01", cfg=cfg)
+            self.assertEqual([os.path.basename(x) for x in saved], ["job_v01.mp4"])
+            self.assertIn("http://127.0.0.1:8188/view?filename=x_00001_.mp4&subfolder=video&type=output", cmds[0])
+            self.assertIn("Signature=", cmds[0])
+            self.assertIn("-T", cmds[0])
+            self.assertEqual(len(deleted), 1)
+            with self.assertRaises(RuntimeError):
+                orl.relay_download_outputs(lambda c, t: (7, "", "boom"), entry, out_dir, "job_v02", cfg=cfg)
+            self.assertEqual(len(deleted), 2)  # 失败时也清理 OSS 对象
+        finally:
+            orl.download_to, orl.delete_object = orig
+
+    def test_03_server_falls_back_to_tunnel(self):
+        import server as srv
+
+        class _Mgr:
+            def is_tunnel_url(self, url):  # noqa: ARG002
+                return True
+
+            def remote_exec(self, cmd, timeout=300):  # noqa: ARG002
+                return 255, "", "ssh: connect failed"
+
+        orig = (srv.gpu_mgr, srv.oss_relay_available, srv.download_outputs)
+        try:
+            srv.gpu_mgr = _Mgr()
+            srv.oss_relay_available = lambda: True
+            srv.download_outputs = lambda *a, **k: ["/tmp/fallback.mp4"]
+            job = {"shot_states": [{"stage": "finished"}]}
+            entry = {"outputs": {"1": {"videos": [{"filename": "a.mp4"}]}}}
+            self.assertEqual(srv.comfy_download("http://127.0.0.1:18188", entry, TMP, "f", ("videos",), job=job, idx=0),
+                             ["/tmp/fallback.mp4"])
+            self.assertIn("回退 SSH 隧道", job["transfer_note"])
+        finally:
+            srv.gpu_mgr, srv.oss_relay_available, srv.download_outputs = orig
+
 
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     suite = unittest.TestSuite()
@@ -910,7 +982,7 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     return suite
 
 
-TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent, P5PipelineProgress]
+TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent, P5PipelineProgress, P6OssRelay]
 
 
 if __name__ == "__main__":

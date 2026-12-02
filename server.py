@@ -55,6 +55,7 @@ from core.comfy_client import (  # noqa: E402
     wait_history,
 )
 from core.comfy_progress import ComfyProgressListener  # noqa: E402
+from core.oss_relay import oss_relay_available, relay_download_outputs, relay_upload_input  # noqa: E402
 from core.director_agent import DirectorAgent, default_tool_llm, get_agent_llm_config  # noqa: E402
 from core.prompt_rules import enforce_h3_rules  # noqa: E402
 from core.ffmpeg_composer import (  # noqa: E402
@@ -602,6 +603,7 @@ SHOT_STAGE_LABELS = {
     "decoding": "解码视频",
     "saving": "保存视频",
     "finished": "渲染完成",
+    "relaying": "云端上传 OSS",
     "downloading": "回传视频",
     "subtitling": "生成字幕预览",
     "cloud": "云端生成中",
@@ -611,7 +613,7 @@ SHOT_STAGE_LABELS = {
 _STAGE_SPAN = {
     "pending": (0.0, 0.0), "uploading": (0.0, 0.02), "queued": (0.0, 0.0), "loading": (0.02, 0.1),
     "encoding": (0.1, 0.14), "processing": (0.1, 0.14), "sampling": (0.14, 0.8), "decoding": (0.8, 0.86),
-    "saving": (0.86, 0.9), "finished": (0.9, 0.9), "downloading": (0.9, 0.99), "subtitling": (0.99, 0.995),
+    "saving": (0.86, 0.9), "finished": (0.9, 0.9), "relaying": (0.9, 0.93), "downloading": (0.93, 0.99), "subtitling": (0.99, 0.995),
     "cloud": (0.05, 0.9), "done": (1.0, 1.0),
 }
 
@@ -649,6 +651,49 @@ def _set_shot_state(job, idx, stage, **extra):
         states[idx] = nxt
 
 
+def _relay_enabled(comfy):
+    return gpu_mgr is not None and gpu_mgr.is_tunnel_url(comfy) and oss_relay_available()
+
+
+def _note_transfer(job, text):
+    if job is not None:
+        with jobs_lock:
+            job["transfer_note"] = text
+    sys.stderr.write(f"[oss-relay] {text}\n")
+
+
+def comfy_upload(comfy, local_path, job=None):
+    """上传参考素材到 ComfyUI；连的是 AutoDL 隧道且配置了 OSS 时走 OSS 中转，失败回退隧道。"""
+    if _relay_enabled(comfy):
+        try:
+            return relay_upload_input(gpu_mgr.remote_exec, local_path)
+        except Exception as e:  # noqa: BLE001
+            _note_transfer(job, f"OSS 上传中转失败，已回退 SSH 隧道：{e}")
+    return upload_image(comfy, local_path)
+
+
+def comfy_download(comfy, entry, out_dir, file_id, media_keys, job=None, idx=None):
+    """从 ComfyUI 取回产物；AutoDL 隧道 + OSS 时走 云端→OSS→dev，失败回退隧道（较慢）。"""
+    def _prog(d, t):
+        if job is not None and idx is not None:
+            _set_shot_state(job, idx, "downloading", bytes_done=d, bytes_total=t)
+
+    def _stage(stage):
+        if job is not None and idx is not None:
+            _set_shot_state(job, idx, stage)
+
+    if _relay_enabled(comfy):
+        try:
+            return relay_download_outputs(gpu_mgr.remote_exec, entry, out_dir, file_id, media_keys=media_keys,
+                                          progress_cb=_prog, stage_cb=_stage)
+        except Exception as e:  # noqa: BLE001
+            _note_transfer(job, f"OSS 下载中转失败，已回退 SSH 隧道：{e}")
+    if job is not None and idx is not None:
+        _set_shot_state(job, idx, "downloading", bytes_done=0, bytes_total=0)
+    return download_outputs(comfy, entry, out_dir, file_id, media_keys=media_keys, overwrite=True,
+                            progress_cb=_prog if job is not None and idx is not None else None)
+
+
 def job_progress_view(job):
     with jobs_lock:
         states = [dict(x) for x in (job.get("shot_states") or [])]
@@ -682,6 +727,7 @@ def public_job(job):
         "out_dir": os.path.abspath(OUT_DIR),
         "error": job["error"],
         "progress": job_progress_view(job) if job.get("shot_states") is not None else None,
+        "transfer_note": job.get("transfer_note") or "",
     }
 
 
@@ -1056,9 +1102,7 @@ def run_job(job_id):
         )
         prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
         entry = wait_history(comfy, prompt_id, DEFAULT_TIMEOUT)
-        saved = download_outputs(
-            comfy, entry, AUDIO_DIR, fid, media_keys=("audio",), overwrite=True
-        )
+        saved = comfy_download(comfy, entry, AUDIO_DIR, fid, ("audio",))
         with jobs_lock:
             for p in saved:
                 fname = os.path.basename(p)
@@ -1113,13 +1157,13 @@ def run_job(job_id):
             r2v_models = caps.get("h3_ref2v_models") or {}
             _set_shot_state(job, 0, "uploading")
             for rp in ref_paths[:5]:
-                up_name = upload_image(comfy, rp)
+                up_name = comfy_upload(comfy, rp, job)
                 uploaded_r2v_refs.append(up_name)
                 uploaded_ref_cache[os.path.basename(rp)] = up_name
             for afn in (job.get("ref_audio_filenames") or [])[:5]:
                 ap = resolve_ref_audio_path(afn)
                 if ap:
-                    uploaded_audio_cache[afn] = upload_image(comfy, ap)
+                    uploaded_audio_cache[afn] = comfy_upload(comfy, ap, job)
             template = load_json(REF2V_WORKFLOW_PATH)
         elif is_cloud:
             template = None
@@ -1266,7 +1310,7 @@ def run_job(job_id):
                     ff_local = _first_frame(vshot)
                     if ff_local:
                         _set_shot_state(job, i, "uploading")
-                    first_frame_name = upload_image(comfy, ff_local) if ff_local else None
+                    first_frame_name = comfy_upload(comfy, ff_local, job) if ff_local else None
                     wf = build_video_workflow(
                         template,
                         prompt=vshot.get("prompt") or "",
@@ -1306,17 +1350,8 @@ def run_job(job_id):
                     entry = wait_history(comfy, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=3)
                 finally:
                     stop_poll.set()
-                _set_shot_state(job, i, "downloading", bytes_done=0, bytes_total=0)
-                saved = download_outputs(
-                    comfy,
-                    entry,
-                    VIDEO_DIR,
-                    clip_id,
-                    media_keys=("videos", "gifs", "images"),
-                    overwrite=True,
-                    progress_cb=lambda d, t, idx=i: _set_shot_state(
-                        job, idx, "downloading", bytes_done=d, bytes_total=t),
-                )
+                saved = comfy_download(comfy, entry, VIDEO_DIR, clip_id,
+                                       ("videos", "gifs", "images"), job=job, idx=i)
                 _finish_shot(i, vshot, saved, gen_mode, clip_seed)
         except Exception:
             delete_queued_prompts(comfy, [pid for pid, _m in submitted])
@@ -1345,7 +1380,7 @@ def run_job(job_id):
         for idx, r in enumerate(job.get("ref_images") or []):
             r_path = resolve_ref_image_path(r["filename"])
             if r_path:
-                uploaded_ref_names.append(upload_image(comfy, r_path))
+                uploaded_ref_names.append(comfy_upload(comfy, r_path, job))
                 uploaded_ref_labels.append(str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}")
         if not uploaded_ref_names:
             use_kontext = False
@@ -1398,9 +1433,7 @@ def run_job(job_id):
             )
         prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
         entry = wait_history(comfy, prompt_id, DEFAULT_TIMEOUT)
-        saved = download_outputs(
-            comfy, entry, OUT_DIR, image_id, media_keys=("images",), overwrite=True
-        )
+        saved = comfy_download(comfy, entry, OUT_DIR, image_id, ("images",))
         with jobs_lock:
             latest_item = None
             for p in saved:
@@ -1627,11 +1660,13 @@ def gpu_status_payload(caps=None):
     if gpu_mgr is None:
         return None
     c = caps if isinstance(caps, dict) else {}
-    return gpu_mgr.status(caps={
+    st = gpu_mgr.status(caps={
         "gpu_name": c.get("gpu_name", ""),
         "vram_gb": c.get("vram_gb", 0.0),
         "h3_megapixels": _resolve_h3_megapixels(None, c) if c else None,
     })
+    st["ossRelay"] = oss_relay_available()
+    return st
 
 
 class AgentContext:
