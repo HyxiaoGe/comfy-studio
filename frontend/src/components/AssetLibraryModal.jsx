@@ -7,7 +7,6 @@ import {
   Loader2,
   Mic,
   Music,
-  Pencil,
   Play,
   Plus,
   Square,
@@ -1323,30 +1322,66 @@ export default function AssetLibraryModal({
                     mountedIds.has(a.id) ||
                     Boolean(a.imageFilename && refImages.some((r) => r.filename === a.imageFilename));
                   const full = !mounted && refImages.length >= 5;
+                  const openEdit = () =>
+                    setFormInit({
+                      ...EMPTY_FORM,
+                      id: a.id,
+                      name: a.name,
+                      persona: a.persona,
+                      imageFilename: a.imageFilename,
+                      imageUrl: a.imageUrl,
+                      audioFilename: a.audioFilename,
+                      audioUrl: a.audioUrl,
+                      audioDuration: a.audioDuration,
+                      genre: a.genre,
+                      roleType: a.roleType,
+                      gender: a.gender,
+                      ageGroup: a.ageGroup,
+                      appearance: a.appearance,
+                      voicePrompt: a.voicePrompt,
+                      voiceId: a.voiceId,
+                      templateId: a.templateId,
+                      artStyle: a.artStyle,
+                      imageSource: a.imageSource,
+                    });
+                  const stop = (fn) => (e) => {
+                    e.stopPropagation();
+                    fn();
+                  };
                   return (
                     <div
                       key={a.id}
-                      className={`rounded-xl border overflow-hidden bg-[#0c121e] flex flex-col ${
+                      role="button"
+                      tabIndex={0}
+                      title={`点击编辑「${a.name}」`}
+                      onClick={openEdit}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openEdit();
+                        }
+                      }}
+                      className={`group rounded-xl border overflow-hidden bg-[#0c121e] flex flex-col cursor-pointer transition-colors hover:border-blue-400/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${
                         mounted ? 'border-emerald-500/50' : 'border-slate-800'
                       }`}
                     >
-                      <div className="relative aspect-square bg-black">
+                      <div className="relative aspect-[3/4] overflow-hidden bg-black">
                         {a.imageUrl ? (
                           <img
                             src={a.imageUrl}
                             alt={a.name}
                             title={a.imageSource ? `定妆照来源：${a.imageSource}` : ''}
-                            className="w-full h-full object-cover"
+                            className="absolute inset-0 w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.02]"
                           />
                         ) : (
-                          <div className="w-full h-full flex items-center justify-center text-[11px] text-slate-600">
+                          <div className="absolute inset-0 flex items-center justify-center text-[11px] text-slate-600">
                             无头像
                           </div>
                         )}
                         {a.hasVoice ? (
                           <button
                             type="button"
-                            onClick={() => toggle(a.id, a.audioUrl)}
+                            onClick={stop(() => toggle(a.id, a.audioUrl))}
                             className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-950/90 border border-emerald-400/50 px-2 py-0.5 text-[10px] text-emerald-200 cursor-pointer"
                           >
                             {playingKey === a.id ? (
@@ -1375,38 +1410,8 @@ export default function AssetLibraryModal({
                           <div className="flex items-center gap-0.5">
                             <button
                               type="button"
-                              title="编辑"
-                              onClick={() =>
-                                setFormInit({
-                                  ...EMPTY_FORM,
-                                  id: a.id,
-                                  name: a.name,
-                                  persona: a.persona,
-                                  imageFilename: a.imageFilename,
-                                  imageUrl: a.imageUrl,
-                                  audioFilename: a.audioFilename,
-                                  audioUrl: a.audioUrl,
-                                  audioDuration: a.audioDuration,
-                                  genre: a.genre,
-                                  roleType: a.roleType,
-                                  gender: a.gender,
-                                  ageGroup: a.ageGroup,
-                                  appearance: a.appearance,
-                                  voicePrompt: a.voicePrompt,
-                                  voiceId: a.voiceId,
-                                  templateId: a.templateId,
-                                  artStyle: a.artStyle,
-                                  imageSource: a.imageSource,
-                                })
-                              }
-                              className="rounded p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
                               title="删除"
-                              onClick={() => handleDeleteActor(a)}
+                              onClick={stop(() => handleDeleteActor(a))}
                               className="rounded p-1 text-slate-500 hover:text-rose-300 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
@@ -1420,7 +1425,7 @@ export default function AssetLibraryModal({
                           <button
                             type="button"
                             disabled={full || !a.imageUrl}
-                            onClick={() => onToggleActor?.(a)}
+                            onClick={stop(() => onToggleActor?.(a))}
                             title={full ? '当前项目最多挂载 5 位演员' : ''}
                             className={`mt-auto inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                               mounted
