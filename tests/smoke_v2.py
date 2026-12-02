@@ -480,6 +480,200 @@ class P3PromptCompiler(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+# ==================== Phase 4 ====================
+
+class _FakeCtx:
+    def __init__(self, n_shots=6, gpu=None):
+        self.proj = {
+            "id": "p1", "title": "胡同煎饼奇遇", "mode": "video", "dialogue_mode": "dialogue_en",
+            "width": 1344, "height": 768, "prefix": "", "ref_images": [{"name": "老白", "filename": "a.png"}],
+            "shots": [{"uid": f"shot_{i + 1}", "sceneZh": f"第{i + 1}镜", "prompt": "p", "duration": 5,
+                       "dialogue": "[Character 1]: Hello there"} for i in range(n_shots)],
+        }
+        self.gpu = gpu or {"activeTarget": "local", "powerState": "off"}
+        self.renders = []
+        self.mixes = []
+        self.msgs = []
+        self.compiles = 0
+
+    def get_project(self, pid):  # noqa: ARG002
+        return json.loads(json.dumps(self.proj))
+
+    def save_project(self, proj):
+        self.proj = proj
+        return proj
+
+    def list_actors(self):
+        return [{"id": "actor_laobai", "name": "老白", "hasVoice": True, "imageFilename": "a.png",
+                 "audioFilename": "w.wav", "audioDuration": 9.5, "persona": "冷峻"}]
+
+    def list_sfx(self):
+        return [{"id": "sfx_brass_bell", "name": "按铃", "duration": 0.3}]
+
+    def mix_sfx(self, pid, i0, sfx_id, mode, ts, vol):  # noqa: ARG002
+        self.mixes.append((i0, sfx_id))
+        return {"shot_uid": self.proj["shots"][i0]["uid"], "sfx_name": "按铃", "timestamps_ms": [180]}
+
+    def render_shots(self, pid, idx0, target, need_wake):  # noqa: ARG002
+        self.renders.append((idx0, target, need_wake))
+        return {"job_id": f"job{len(self.renders)}", "shot_uids": [self.proj["shots"][i]["uid"] for i in idx0]}
+
+    def compose(self, *a):  # noqa: ARG002
+        return {"compose_id": "c1"}
+
+    def gpu_status(self):
+        return self.gpu
+
+    def gpu_control(self, action):  # noqa: ARG002
+        return self.gpu
+
+    def gpu_estimate(self, n, target, need_wake):
+        from core.gpu_manager import GpuManager
+        return GpuManager(env={}).estimate(n, target, need_wake)
+
+    def generate_storyboard(self, *a):  # noqa: ARG002
+        return {"shots": []}
+
+    def compile_shots(self, prefix, refs, shots, dm):  # noqa: ARG002
+        self.compiles += 1
+        from tests.fake_agent_llm import compile_llm
+        fake = compile_llm([{"role": "system", "content": ""},
+                            {"role": "user", "content": "需要编译的镜头：" + json.dumps(
+                                [{"uid": s["uid"], "scene_zh": s["scene_zh"], "dialogue": s["dialogue"],
+                                  "old_prompt": s["prompt"]} for s in shots])}])
+        return {"shots": [dict(c, video_prompt=c["video_prompt"], warnings=[]) for c in fake["shots"]]}
+
+    def add_message(self, pid, role, content, meta=None):
+        m = {"id": f"m{len(self.msgs)}", "project_id": pid, "role": role, "content": content, "meta": meta or {}}
+        self.msgs.append(m)
+        return m
+
+    def list_messages(self, pid):  # noqa: ARG002
+        return list(self.msgs)
+
+    def update_message_meta(self, mid, meta):
+        for m in self.msgs:
+            if m["id"] == mid:
+                m["meta"] = meta
+
+
+def _sse(path, body):
+    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    events = []
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        assert "text/event-stream" in resp.headers.get("Content-Type", "")
+        ev = None
+        for raw in resp:
+            line = raw.decode("utf-8").rstrip("\n")
+            if line.startswith("event: "):
+                ev = line[7:]
+            elif line.startswith("data: "):
+                events.append((ev, json.loads(line[6:])))
+    return events
+
+
+class P4DirectorAgent(unittest.TestCase):
+    def _agent(self, ctx):
+        from core.director_agent import DirectorAgent
+        from tests.fake_agent_llm import agent_llm
+        return DirectorAgent(ctx, llm_call=agent_llm)
+
+    def test_01_guard(self):
+        from core.director_agent import evaluate_render_guard
+        local = {"activeTarget": "local", "powerState": "off"}
+        cloud = {"activeTarget": "autodl", "powerState": "online"}
+        self.assertTrue(evaluate_render_guard([5], "current", local, "第5镜重拍一下")["allowed"])
+        self.assertFalse(evaluate_render_guard([5], "current", local, "第5镜看看")["allowed"])
+        self.assertFalse(evaluate_render_guard([1, 2, 3, 4, 5, 6], "current", cloud, "全片重拍")["allowed"])
+        g = evaluate_render_guard([1], "autodl", local, "用4090重拍")
+        self.assertFalse(g["allowed"])
+        self.assertTrue(g["need_wake"])
+        self.assertTrue(evaluate_render_guard([1, 2], "autodl", local, "直接开 4090 跑出来")["allowed"])
+        self.assertTrue(evaluate_render_guard([1, 2, 3], "current", local, "直接开拍")["allowed"])
+        self.assertTrue(evaluate_render_guard([3], "current", cloud, "", auto_render_single=True)["allowed"])
+        self.assertFalse(evaluate_render_guard([3], "autodl", local, "", auto_render_single=True)["allowed"])
+        self.assertTrue(evaluate_render_guard([1, 2], "current", local, "", confirmed=True)["allowed"])
+
+    def test_02_single_reshoot_online(self):
+        ctx = _FakeCtx(gpu={"activeTarget": "autodl", "powerState": "online"})
+        res = self._agent(ctx).run("p1", "重拍这镜", focus_shot_index=3)
+        self.assertEqual(res["job_ids"], ["job1"])
+        self.assertEqual(ctx.renders, [([2], "autodl", False)])
+        self.assertFalse(res["pending_actions"])
+
+    def test_03_full_render_needs_confirmation(self):
+        ctx = _FakeCtx()
+        events = []
+        res = self._agent(ctx).run("p1", "全片重拍", emit=lambda e, d: events.append(e))
+        self.assertEqual(ctx.renders, [])
+        self.assertEqual(len(res["pending_actions"]), 1)
+        act = res["pending_actions"][0]
+        self.assertEqual(act["type"], "confirm_render")
+        self.assertEqual(act["shot_indices"], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(act["target_gpu"], "local")
+        for k in ("est_minutes", "est_cost_rmb", "summary", "need_wake_cloud"):
+            self.assertIn(k, act)
+        self.assertEqual(events, ["tool_start", "tool_done", "pending_action", "assistant_message"])
+        out = self._agent(ctx).execute_pending_action("p1", act)
+        self.assertEqual(out["job_id"], "job1")
+        self.assertEqual(ctx.renders[0][0], [0, 1, 2, 3, 4, 5])
+
+    def test_04_wake_cloud_needs_confirmation(self):
+        ctx = _FakeCtx()
+        res = self._agent(ctx).run("p1", "开4090把第一镜重拍", focus_shot_index=1)
+        self.assertEqual(ctx.renders, [])
+        act = [a for a in res["pending_actions"] if a["type"] == "confirm_render"][0]
+        self.assertTrue(act["need_wake_cloud"])
+        self.assertEqual(act["target_gpu"], "autodl")
+        self.assertGreater(act["est_cost_rmb"], 0)
+        res2 = self._agent(ctx).run("p1", "直接开 4090 跑出来，开4090")
+        self.assertEqual(ctx.renders, [([0], "autodl", True)])
+        self.assertTrue(res2["job_ids"])
+
+    def test_05_auto_render_single_fallback_and_revise(self):
+        ctx = _FakeCtx(gpu={"activeTarget": "local", "powerState": "off"})
+        res = self._agent(ctx).run("p1", "台词没说完加到6秒，叠清脆铃声", focus_shot_index=5, auto_render_single=True)
+        self.assertEqual(ctx.proj["shots"][4]["duration"], 6)
+        self.assertEqual(ctx.proj["shots"][4]["sceneZh"], "老白拍了一下桌子")
+        self.assertFalse(ctx.proj["shots"][4]["promptDirty"])
+        self.assertNotIn("crepe", ctx.proj["shots"][4]["prompt"])
+        self.assertEqual(ctx.compiles, 1)
+        self.assertEqual(ctx.mixes, [(4, "sfx_brass_bell")])
+        self.assertEqual(ctx.renders, [([4], "local", False)])  # LLM 没调 render，兜底补调
+        self.assertTrue(res["project_updated"])
+        self.assertTrue(any("5s→6s" in s["label"] for s in res["summaries"]))
+
+    def test_06_http_sse_chat_and_confirm(self):
+        code, p = http("POST", "/api/projects", body={
+            "title": "Agent 测试", "mode": "video",
+            "shots": [{"uid": f"shot_{i}", "prompt": "Wide shot", "sceneZh": "四合院", "duration": 5}
+                      for i in range(1, 7)],
+        })
+        pid = p["project"]["id"]
+        events = _sse("/api/agent/chat", {"project_id": pid, "message": "全片重拍"})
+        names = [e for e, _d in events]
+        self.assertEqual(names, ["tool_start", "tool_done", "pending_action", "assistant_message", "done"])
+        action = [d for e, d in events if e == "pending_action"][0]["action"]
+        self.assertEqual(action["shot_indices"], [1, 2, 3, 4, 5, 6])
+        code, jobs_before = http("GET", "/api/jobs")
+        code, msgs = http("GET", f"/api/agent/messages?project_id={pid}")
+        roles = [m["role"] for m in msgs["messages"]]
+        self.assertEqual(roles, ["user", "tool_summary", "assistant"])
+        code, conf = http("POST", "/api/agent/confirm-action", body={"project_id": pid, "action_id": action["id"]})
+        self.assertEqual(code, 200, conf)
+        self.assertTrue(conf["job_id"])
+        self.assertEqual(len(conf["shot_uids"]), 6)
+        code, again = http("POST", "/api/agent/confirm-action", body={"project_id": pid, "action_id": action["id"]})
+        self.assertEqual(code, 409)
+        code, _st = http("GET", f"/api/status/{conf['job_id']}")
+        self.assertEqual(code, 200)
+        code, d = http("DELETE", f"/api/agent/messages?project_id={pid}")
+        self.assertEqual(code, 200)
+        code, msgs = http("GET", f"/api/agent/messages?project_id={pid}")
+        self.assertEqual(msgs["messages"], [])
+
+
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     suite = unittest.TestSuite()
     for case in TEST_CASES:
@@ -487,7 +681,7 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     return suite
 
 
-TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler]
+TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent]
 
 
 if __name__ == "__main__":

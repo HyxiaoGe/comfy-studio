@@ -53,6 +53,7 @@ from core.comfy_client import (  # noqa: E402
     upload_image,
     wait_history,
 )
+from core.director_agent import DirectorAgent, default_tool_llm, get_agent_llm_config  # noqa: E402
 from core.ffmpeg_composer import (  # noqa: E402
     DEFAULT_DURATION,
     DEFAULT_FPS,
@@ -704,6 +705,7 @@ def new_video_job(
     ref_images=None,
     megapixels=None,
     use_turbo_lora=None,
+    defer_enqueue=False,
 ):
     job_id = uuid.uuid4().hex[:12]
     w, h = _normalize_size(width, height)
@@ -854,6 +856,8 @@ def new_video_job(
     with jobs_lock:
         jobs[job_id] = job
     get_store().create_job(job)
+    if defer_enqueue:
+        return job
     if norm_provider == "bailian":
         cloud_queue.put(job_id)
     else:
@@ -1490,6 +1494,300 @@ def gpu_status_payload(caps=None):
     })
 
 
+class AgentContext:
+    """导演 Agent 的服务端依赖注入：所有副作用都复用现有管线函数。"""
+
+    def get_project(self, pid):
+        return get_store().get_project(pid)
+
+    def save_project(self, proj):
+        return get_store().upsert_project(proj)
+
+    def list_actors(self):
+        return [public_actor(a) for a in get_store().list_actors()]
+
+    def list_sfx(self):
+        return [public_sfx(x) for x in get_store().list_sfx()]
+
+    def mix_sfx(self, pid, shot_index0, sfx_id, mode, timestamps_ms, volume):
+        return mix_shot_sfx(pid, sfx_id, shot_index=shot_index0, mode=mode,
+                            timestamps_ms=timestamps_ms, volume=volume)
+
+    def gpu_status(self):
+        return gpu_status_payload(_cached_caps_for_current()) or {"activeTarget": "local", "powerState": "off"}
+
+    def gpu_control(self, action):
+        if gpu_mgr is None:
+            raise RuntimeError("算力管理器未初始化")
+        if action == "switch_local":
+            return gpu_mgr.switch("local")
+        if action == "switch_autodl":
+            return gpu_mgr.switch("autodl")
+        if action == "shutdown":
+            return gpu_mgr.shutdown_cloud(reason="manual")
+        return self.gpu_status()
+
+    def gpu_estimate(self, n, target, need_wake):
+        if gpu_mgr is None:
+            return (n * 6, 0.0)
+        return gpu_mgr.estimate(n, target, need_wake)
+
+    def generate_storyboard(self, idea, shot_count, dialogue_mode, visual_style, ref_images, mode):
+        res = generate_storyboard(idea=idea, shot_count=shot_count, visual_style=visual_style,
+                                  mode="video" if mode == "video" else "storyboard",
+                                  ref_images=ref_images, dialogue_mode=dialogue_mode)
+        return res["storyboard"]
+
+    def compile_shots(self, prefix, ref_images, shots, dialogue_mode):
+        if not compiler_available():
+            raise RuntimeError("未配置大模型 Key")
+        return run_compile_shots(prefix, ref_images, shots, dialogue_mode=dialogue_mode)
+
+    def render_shots(self, pid, shot_indices0, target, need_wake):
+        proj = get_store().get_project(pid)
+        if not proj:
+            raise LookupError("找不到该项目")
+        all_shots = proj.get("shots") or []
+        refs = proj.get("ref_images") or []
+        if gpu_mgr is not None and not need_wake:
+            st = gpu_mgr.status()
+            if target == "local" and st["activeTarget"] != "local":
+                gpu_mgr.switch("local")
+            elif target == "autodl" and st["powerState"] == "online" and st["activeTarget"] != "autodl":
+                gpu_mgr.switch("autodl")
+        if refs:
+            if need_wake:
+                provider = "local_r2v"
+            else:
+                caps = _get_comfy_caps()
+                provider = "local_r2v" if caps.get("h3_ref2v_ready") else "local"
+        else:
+            provider = "local"
+        dm = proj.get("dialogue_mode") or "dialogue_en"
+        lang = "zh" if dm == "dialogue_zh" else "en"
+        payload = []
+        for i0 in shot_indices0:
+            sh = all_shots[i0]
+            payload.append({
+                "uid": sh.get("uid") or "",
+                "prompt": (sh.get("prompt") or "").strip(),
+                "video_prompt": (sh.get("videoPrompt") or "").strip(),
+                "dialogue": (sh.get("dialogue") or "").strip(),
+                "dialogue_lang": sh.get("dialogueLang") or lang,
+                "motion": sh.get("motion") or "",
+                "duration": max(3, min(10, float(sh.get("duration") or 5))),
+                "first_frame_filename": "" if provider == "local_r2v" else (sh.get("filename") or ""),
+                "prompt_dirty": bool(sh.get("promptDirty")),
+                "scene_zh": sh.get("sceneZh") or "",
+            })
+        payload, _compiled = compile_dirty_shots(payload, proj.get("prefix") or "", refs,
+                                                 dm if dm != "narration" else "dialogue_en", project_id=pid)
+        base_seed = int(proj.get("seed") or DEFAULT_SEED)
+        seed = (base_seed + int(time.time())) % 2147483000 + 1
+        job = new_video_job(
+            payload, seed=seed, prefix=proj.get("prefix") or "", width=proj.get("width"),
+            height=proj.get("height"), project_id=pid, provider=provider, ref_images=refs,
+            keep_audio=True, defer_enqueue=need_wake,
+        )
+        uids = [p["uid"] for p in payload]
+        for u in uids:
+            get_store().patch_project_shot(pid, u, {"videoStatus": "queued", "videoError": ""})
+        if need_wake:
+            def _wake_then_enqueue(job_id=job["id"]):
+                ok = gpu_mgr.ensure_autodl_online() if gpu_mgr is not None else False
+                if ok:
+                    job_queue.put(job_id)
+                    return
+                err = "唤醒云端 4090 失败：" + ((gpu_mgr.boot_error if gpu_mgr else "") or "未配置 AutoDL")
+                with jobs_lock:
+                    if job_id in jobs:
+                        jobs[job_id]["status"] = "failed"
+                        jobs[job_id]["error"] = err
+                get_store().update_job(job_id, status="failed", error=err)
+            threading.Thread(target=_wake_then_enqueue, daemon=True).start()
+        return {"job_id": job["id"], "shot_uids": uids, "provider": provider}
+
+    def compose(self, pid, burn_subtitles, transition_type, bgm_filename):
+        if not has_ffmpeg():
+            raise RuntimeError("服务端未检测到 ffmpeg")
+        proj = get_store().get_project(pid)
+        ready = [x for x in (proj or {}).get("shots") or [] if x.get("filename") or x.get("videoFilename")]
+        if not ready:
+            raise ValueError("还没有可合成的镜头")
+        tt = transition_type if transition_type in SUPPORTED_TRANSITIONS else "fastfade"
+        data = {
+            "project_id": pid,
+            "shots": [{
+                "filename": x.get("filename") or "",
+                "video_filename": x.get("videoFilename") or "",
+                "use_video": bool(x.get("videoFilename") and (x.get("useVideo") is not False or not x.get("filename"))),
+                "use_video_audio": True,
+                "motion": x.get("motion") or "zoom_in",
+                "duration": x.get("duration") or 5,
+                "narration": x.get("narration") or "",
+                "tts_filename": x.get("ttsFilename") or "",
+            } for x in ready],
+            "width": proj.get("width"), "height": proj.get("height"), "fps": 30,
+            "transition": 0 if tt == "none" else 0.18 if tt == "fastfade" else 0.5,
+            "transition_type": tt, "burn_subtitles": bool(burn_subtitles), "auto_align_tts": True,
+            "bgm_filename": bgm_filename or "", "bgm_volume": 0.32,
+        }
+        try:
+            cjob = create_compose_job_from_payload(data)
+        except ApiError as e:
+            raise ValueError(e.msg) from e
+        return {"compose_id": cjob["id"]}
+
+    def add_message(self, pid, role, content, meta=None):
+        return get_store().add_agent_message(pid, role, content, meta)
+
+    def list_messages(self, pid):
+        return get_store().list_agent_messages(pid)
+
+    def update_message_meta(self, msg_id, meta):
+        return get_store().update_agent_message_meta(msg_id, meta)
+
+
+def build_director_agent():
+    fake = _load_fake_llm()
+    llm = getattr(fake, "agent_llm", None) if fake else None
+    return DirectorAgent(AgentContext(), llm_call=llm or default_tool_llm)
+
+
+def agent_available():
+    fake = _load_fake_llm()
+    return bool(get_agent_llm_config()["api_key"]) or bool(fake and getattr(fake, "agent_llm", None))
+
+
+class ApiError(Exception):
+    def __init__(self, msg, code=400):
+        super().__init__(msg)
+        self.msg = msg
+        self.code = code
+
+
+def create_compose_job_from_payload(data):
+    """把前端 /api/compose 的请求体校验并转成合成任务（Agent 的 compose_final_video 复用）。"""
+    raw_shots = data.get("shots")
+    if not isinstance(raw_shots, list) or not raw_shots:
+        raise ApiError("shots 不能为空，请先生成分镜图片", 400)
+    if len(raw_shots) > 30:
+        raise ApiError("单次合成最多 30 个分镜", 400)
+
+    shots = []
+    shots_meta = []
+    for idx, item in enumerate(raw_shots):
+        if not isinstance(item, dict):
+            raise ApiError(f"第 {idx + 1} 个分镜参数格式不对", 400)
+
+        fname = (item.get("filename") or "").strip()
+        img_path = None
+        if fname:
+            if not _safe_filename(fname):
+                raise ApiError(f"第 {idx + 1} 个分镜图片文件名不合法", 400)
+            cand_img = os.path.join(OUT_DIR, fname)
+            if os.path.exists(cand_img):
+                img_path = cand_img
+
+        vname = (item.get("video_filename") or "").strip()
+        video_path = None
+        if vname:
+            if not _safe_filename(vname):
+                raise ApiError(f"第 {idx + 1} 个分镜视频文件名不合法", 400)
+            cand_vid = os.path.join(VIDEO_DIR, vname)
+            if os.path.exists(cand_vid):
+                video_path = cand_vid
+
+        use_video = bool(item.get("use_video", bool(video_path))) and bool(video_path)
+        if not use_video and not img_path:
+            raise ApiError(f"第 {idx + 1} 个分镜缺少可用的图片或 AI 视频素材", 404)
+
+        motion = (item.get("motion") or "zoom_in").strip().lower()
+        if motion not in SUPPORTED_MOTIONS:
+            motion = "zoom_in"
+        try:
+            dur = float(item.get("duration") or (5.0 if use_video else DEFAULT_DURATION))
+        except (TypeError, ValueError):
+            dur = 5.0 if use_video else DEFAULT_DURATION
+        dur = max(1.0, min(15.0, dur))
+        narration = item.get("narration") if isinstance(item.get("narration"), str) else ""
+        tts_fname = item.get("tts_filename")
+        tts_path = None
+        if isinstance(tts_fname, str) and tts_fname.strip():
+            if not _safe_filename(tts_fname.strip()):
+                raise ApiError(f"第 {idx + 1} 个配音文件名不合法", 400)
+            cand_tts = os.path.join(TTS_DIR, tts_fname.strip())
+            if os.path.isfile(cand_tts):
+                tts_path = cand_tts
+        use_video_audio = bool(item.get("use_video_audio", True))
+        shots.append({
+            "path": img_path or "",
+            "video_path": video_path or "",
+            "use_video": use_video,
+            "use_video_audio": use_video_audio,
+            "motion": motion,
+            "duration": dur,
+            "narration": narration,
+            "tts_path": tts_path,
+        })
+        shots_meta.append({
+            "filename": fname if img_path else "",
+            "video_filename": vname if video_path else "",
+            "use_video": use_video,
+            "motion": motion,
+            "duration": dur,
+            "narration": narration,
+            "tts_filename": tts_fname.strip() if tts_path else "",
+        })
+
+    width, height = _normalize_size(data.get("width"), data.get("height"))
+    try:
+        fps = int(data.get("fps") or DEFAULT_FPS)
+    except (TypeError, ValueError):
+        fps = DEFAULT_FPS
+    try:
+        transition = float(
+            DEFAULT_TRANSITION if data.get("transition") is None else data.get("transition")
+        )
+    except (TypeError, ValueError):
+        transition = DEFAULT_TRANSITION
+    transition_type = (data.get("transition_type") or "fade").strip().lower()
+    if transition_type not in SUPPORTED_TRANSITIONS:
+        transition_type = "fade"
+    burn_subtitles = bool(data.get("burn_subtitles", True))
+    auto_align_tts = bool(data.get("auto_align_tts", True))
+    bgm_filename = data.get("bgm_filename")
+    bgm_path = None
+    if isinstance(bgm_filename, str) and bgm_filename.strip():
+        if not _safe_filename(bgm_filename.strip()):
+            raise ApiError("BGM 文件名不合法", 400)
+        candidate_bgm = os.path.join(AUDIO_DIR, bgm_filename.strip())
+        if not os.path.isfile(candidate_bgm):
+            raise ApiError(f"找不到背景音乐：{bgm_filename}", 404)
+        bgm_path = candidate_bgm
+    try:
+        bgm_volume = float(0.35 if data.get("bgm_volume") is None else data.get("bgm_volume"))
+    except (TypeError, ValueError):
+        bgm_volume = 0.35
+    project_id = data.get("project_id") if isinstance(data.get("project_id"), str) else ""
+
+    cjob = new_compose_job(
+        shots,
+        shots_meta,
+        width,
+        height,
+        fps,
+        transition,
+        transition_type=transition_type,
+        burn_subtitles=burn_subtitles,
+        auto_align_tts=auto_align_tts,
+        bgm_path=bgm_path,
+        bgm_volume=bgm_volume,
+        project_id=project_id,
+    )
+    return cjob
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1679,6 +1977,11 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_studio_asset(path[len("/studio-assets/"):])
         elif path == "/api/actors":
             self._json({"actors": [public_actor(a) for a in get_store().list_actors()]})
+        elif path == "/api/agent/messages":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            pid = (qs.get("project_id") or [""])[0].strip()
+            self._json({"messages": get_store().list_agent_messages(pid) if pid else [],
+                        "available": agent_available()})
         elif path == "/api/gpu/status":
             self._json(gpu_status_payload(_cached_caps_for_current()) or {"error": "算力管理器未初始化"})
         elif path == "/api/sfx":
@@ -1782,6 +2085,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_mix_sfx()
         elif path == "/api/llm/compile-shots":
             self._handle_compile_shots()
+        elif path == "/api/agent/chat":
+            self._handle_agent_chat()
+        elif path == "/api/agent/confirm-action":
+            self._handle_agent_confirm()
         elif path.startswith("/api/gpu/"):
             self._handle_gpu_post(path[len("/api/gpu/"):])
         else:
@@ -1801,6 +2108,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "找不到该成片记录"}, 404)
                 return
             self._json({"ok": True})
+        elif path == "/api/agent/messages":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            pid = (qs.get("project_id") or [""])[0].strip()
+            if not pid:
+                self._json({"error": "缺少 project_id"}, 400)
+                return
+            self._json({"ok": True, "deleted": get_store().clear_agent_messages(pid)})
         elif path.startswith("/api/actors/"):
             aid = urllib.parse.unquote(path[len("/api/actors/"):])
             if not get_store().delete_actor(aid):
@@ -2130,6 +2444,105 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": f"混音失败：{e}"}, 500)
             return
         self._json(res)
+
+    # -------------------- Phase 4：导演 Agent（SSE） --------------------
+
+    def _sse_start(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.close_connection = True
+        alive = {"ok": True}
+
+        def emit(event, data):
+            if not alive["ok"]:
+                return
+            try:
+                chunk = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                self.wfile.write(chunk.encode("utf-8"))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                alive["ok"] = False  # 前端断开也继续跑完，结果已落库
+
+        return emit
+
+    def _handle_agent_chat(self):
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        pid = str(data.get("project_id") or "").strip()
+        text = str(data.get("message") or "").strip()
+        if not pid or not text:
+            self._json({"error": "project_id 与 message 不能为空"}, 400)
+            return
+        if not get_store().get_project(pid):
+            self._json({"error": "找不到该项目"}, 404)
+            return
+        if not agent_available():
+            self._json({"error": "未配置 AGENT_API_KEY / DEEPSEEK_API_KEY，导演 Agent 不可用"}, 400)
+            return
+        focus = data.get("focus_shot_index")
+        try:
+            focus = int(focus) if focus not in (None, "") else None
+        except (TypeError, ValueError):
+            focus = None
+        emit = self._sse_start()
+        try:
+            res = build_director_agent().run(
+                pid, text, focus_shot_index=focus,
+                auto_render_single=bool(data.get("auto_render_single")), emit=emit,
+            )
+            emit("done", {
+                "project_updated": res["project_updated"],
+                "job_ids": res["job_ids"],
+                "compose_ids": res["compose_ids"],
+            })
+        except Exception as e:  # noqa: BLE001
+            emit("error", {"error": str(e)})
+            try:
+                get_store().add_agent_message(pid, "assistant", f"出错了：{e}", {"error": True})
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _handle_agent_confirm(self):
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        pid = str(data.get("project_id") or "").strip()
+        action_id = str(data.get("action_id") or "").strip()
+        st = get_store()
+        target_msg = None
+        for m in st.list_agent_messages(pid, limit=1000):
+            act = (m.get("meta") or {}).get("pending_action")
+            if isinstance(act, dict) and act.get("id") == action_id:
+                target_msg = m
+        if target_msg is None:
+            self._json({"error": "找不到这张确认卡"}, 404)
+            return
+        meta = dict(target_msg["meta"])
+        if meta.get("confirmed"):
+            self._json({"error": "这张确认卡已经执行过了", "job_id": meta.get("confirmed_job_id")}, 409)
+            return
+        meta["confirmed"] = True
+        meta["confirmed_at"] = time.time()
+        st.update_agent_message_meta(target_msg["id"], meta)
+        try:
+            res = build_director_agent().execute_pending_action(pid, meta["pending_action"])
+        except Exception as e:  # noqa: BLE001
+            meta["confirmed"] = False
+            meta["confirm_error"] = str(e)
+            st.update_agent_message_meta(target_msg["id"], meta)
+            self._json({"error": str(e)}, 400)
+            return
+        meta["confirmed_job_id"] = res.get("job_id")
+        st.update_agent_message_meta(target_msg["id"], meta)
+        self._json({"ok": True, "job_id": res.get("job_id"), "shot_uids": res.get("shot_uids") or [],
+                    "gpu": res.get("gpu")})
 
     # -------------------- Phase 3：中文分镜 → 英文提示词编译器 --------------------
 
@@ -2636,134 +3049,12 @@ class Handler(BaseHTTPRequestHandler):
         if err:
             self._json({"error": err}, 400)
             return
-        raw_shots = data.get("shots")
-        if not isinstance(raw_shots, list) or not raw_shots:
-            self._json({"error": "shots 不能为空，请先生成分镜图片"}, 400)
+        try:
+            cjob = create_compose_job_from_payload(data)
+        except ApiError as e:
+            self._json({"error": e.msg}, e.code)
             return
-        if len(raw_shots) > 30:
-            self._json({"error": "单次合成最多 30 个分镜"}, 400)
-            return
-
-        shots = []
-        shots_meta = []
-        for idx, item in enumerate(raw_shots):
-            if not isinstance(item, dict):
-                self._json({"error": f"第 {idx + 1} 个分镜参数格式不对"}, 400)
-                return
-
-            fname = (item.get("filename") or "").strip()
-            img_path = None
-            if fname:
-                if not _safe_filename(fname):
-                    self._json({"error": f"第 {idx + 1} 个分镜图片文件名不合法"}, 400)
-                    return
-                cand_img = os.path.join(OUT_DIR, fname)
-                if os.path.exists(cand_img):
-                    img_path = cand_img
-
-            vname = (item.get("video_filename") or "").strip()
-            video_path = None
-            if vname:
-                if not _safe_filename(vname):
-                    self._json({"error": f"第 {idx + 1} 个分镜视频文件名不合法"}, 400)
-                    return
-                cand_vid = os.path.join(VIDEO_DIR, vname)
-                if os.path.exists(cand_vid):
-                    video_path = cand_vid
-
-            use_video = bool(item.get("use_video", bool(video_path))) and bool(video_path)
-            if not use_video and not img_path:
-                self._json({"error": f"第 {idx + 1} 个分镜缺少可用的图片或 AI 视频素材"}, 404)
-                return
-
-            motion = (item.get("motion") or "zoom_in").strip().lower()
-            if motion not in SUPPORTED_MOTIONS:
-                motion = "zoom_in"
-            try:
-                dur = float(item.get("duration") or (5.0 if use_video else DEFAULT_DURATION))
-            except (TypeError, ValueError):
-                dur = 5.0 if use_video else DEFAULT_DURATION
-            dur = max(1.0, min(15.0, dur))
-            narration = item.get("narration") if isinstance(item.get("narration"), str) else ""
-            tts_fname = item.get("tts_filename")
-            tts_path = None
-            if isinstance(tts_fname, str) and tts_fname.strip():
-                if not _safe_filename(tts_fname.strip()):
-                    self._json({"error": f"第 {idx + 1} 个配音文件名不合法"}, 400)
-                    return
-                cand_tts = os.path.join(TTS_DIR, tts_fname.strip())
-                if os.path.isfile(cand_tts):
-                    tts_path = cand_tts
-            use_video_audio = bool(item.get("use_video_audio", True))
-            shots.append({
-                "path": img_path or "",
-                "video_path": video_path or "",
-                "use_video": use_video,
-                "use_video_audio": use_video_audio,
-                "motion": motion,
-                "duration": dur,
-                "narration": narration,
-                "tts_path": tts_path,
-            })
-            shots_meta.append({
-                "filename": fname if img_path else "",
-                "video_filename": vname if video_path else "",
-                "use_video": use_video,
-                "motion": motion,
-                "duration": dur,
-                "narration": narration,
-                "tts_filename": tts_fname.strip() if tts_path else "",
-            })
-
-        width, height = _normalize_size(data.get("width"), data.get("height"))
-        try:
-            fps = int(data.get("fps") or DEFAULT_FPS)
-        except (TypeError, ValueError):
-            fps = DEFAULT_FPS
-        try:
-            transition = float(
-                DEFAULT_TRANSITION if data.get("transition") is None else data.get("transition")
-            )
-        except (TypeError, ValueError):
-            transition = DEFAULT_TRANSITION
-        transition_type = (data.get("transition_type") or "fade").strip().lower()
-        if transition_type not in SUPPORTED_TRANSITIONS:
-            transition_type = "fade"
-        burn_subtitles = bool(data.get("burn_subtitles", True))
-        auto_align_tts = bool(data.get("auto_align_tts", True))
-        bgm_filename = data.get("bgm_filename")
-        bgm_path = None
-        if isinstance(bgm_filename, str) and bgm_filename.strip():
-            if not _safe_filename(bgm_filename.strip()):
-                self._json({"error": "BGM 文件名不合法"}, 400)
-                return
-            candidate_bgm = os.path.join(AUDIO_DIR, bgm_filename.strip())
-            if not os.path.isfile(candidate_bgm):
-                self._json({"error": f"找不到背景音乐：{bgm_filename}"}, 404)
-                return
-            bgm_path = candidate_bgm
-        try:
-            bgm_volume = float(0.35 if data.get("bgm_volume") is None else data.get("bgm_volume"))
-        except (TypeError, ValueError):
-            bgm_volume = 0.35
-        project_id = data.get("project_id") if isinstance(data.get("project_id"), str) else ""
-
-        cjob = new_compose_job(
-            shots,
-            shots_meta,
-            width,
-            height,
-            fps,
-            transition,
-            transition_type=transition_type,
-            burn_subtitles=burn_subtitles,
-            auto_align_tts=auto_align_tts,
-            bgm_path=bgm_path,
-            bgm_volume=bgm_volume,
-            project_id=project_id,
-        )
         self._json({"compose_id": cjob["id"]}, 202)
-
 
 def main(argv=None):
     global COMFYUI, WORKFLOW_PATH, OUT_DIR, COMPOSED_DIR, AUDIO_DIR, TTS_DIR, DB_PATH, store, gpu_mgr  # noqa: PLW0603

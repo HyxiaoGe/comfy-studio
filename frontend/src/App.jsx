@@ -23,6 +23,8 @@ import StepThreeCompose from './components/StepThreeCompose';
 import HistoryDrawer from './components/HistoryDrawer';
 import Lightbox from './components/Lightbox';
 import AssetLibraryModal from './components/AssetLibraryModal';
+import DirectorSidebar from './components/DirectorSidebar';
+import QuickReworkBar from './components/QuickReworkBar';
 
 function randomSeed() {
   return Math.floor(Math.random() * 2147483647) + 1;
@@ -152,6 +154,10 @@ export default function App() {
   const [sfxList, setSfxList] = useState([]);
   const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [compilingUids, setCompilingUids] = useState([]);
+  const [agentOpen, setAgentOpen] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1280
+  );
+  const [agentRequest, setAgentRequest] = useState(null);
 
   const batchTimerRef = useRef(null);
   const composeTimerRef = useRef(null);
@@ -1598,6 +1604,55 @@ export default function App() {
     scheduleSave();
   };
 
+  const pollComposeJob = (cid) => {
+    setComposing(true);
+    setComposeState((prev) => ({ ...prev, visible: true, stage: prev.stage || '合成处理中…' }));
+    clearInterval(composeTimerRef.current);
+    const pollCompose = async () => {
+      try {
+        const cr = await fetch(`/api/compose/${cid}`);
+        const cj = await cr.json();
+        if (cj.status === 'done') {
+          clearInterval(composeTimerRef.current);
+          setComposing(false);
+          setComposeState({
+            visible: true,
+            done: cj.total,
+            total: cj.total,
+            stage: `合成完成 · ${cj.width}×${cj.height} · ${cj.duration}s · 编码器 ${cj.encoder}`,
+            videoUrl: cj.video_url,
+            filename: cj.filename,
+            cacheBust: Date.now(),
+          });
+          fetchLists();
+          pushToast(`运镜成片合成完成 (${cj.duration}s)`, 'success');
+        } else if (cj.status === 'failed' || cj.status === 'interrupted') {
+          clearInterval(composeTimerRef.current);
+          setComposing(false);
+          setComposeState((prev) => ({
+            ...prev,
+            stage: `合成失败：${cj.error || '未知错误'}`,
+          }));
+          pushToast(`合成失败：${cj.error || '未知错误'}`, 'error');
+        } else {
+          setComposeState((prev) => ({
+            ...prev,
+            done: cj.done || 0,
+            total: cj.total || prev.total,
+            stage: cj.stage || '合成处理中…',
+          }));
+        }
+      } catch (err) {
+        clearInterval(composeTimerRef.current);
+        setComposing(false);
+        setComposeState((prev) => ({ ...prev, stage: `查询进度失败：${err.message}` }));
+      }
+    };
+
+    composeTimerRef.current = setInterval(pollCompose, 1200);
+    pollCompose();
+  };
+
   const handleCompose = async () => {
     const readyShots = shots.filter((s) => Boolean(s.filename || s.videoFilename));
     if (!readyShots.length) return;
@@ -1645,50 +1700,7 @@ export default function App() {
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
 
-      clearInterval(composeTimerRef.current);
-      const pollCompose = async () => {
-        try {
-          const cr = await fetch(`/api/compose/${data.compose_id}`);
-          const cj = await cr.json();
-          if (cj.status === 'done') {
-            clearInterval(composeTimerRef.current);
-            setComposing(false);
-            setComposeState({
-              visible: true,
-              done: cj.total,
-              total: cj.total,
-              stage: `合成完成 · ${cj.width}×${cj.height} · ${cj.duration}s · 编码器 ${cj.encoder}`,
-              videoUrl: cj.video_url,
-              filename: cj.filename,
-              cacheBust: Date.now(),
-            });
-            fetchLists();
-            pushToast(`运镜成片合成完成 (${cj.duration}s)`, 'success');
-          } else if (cj.status === 'failed' || cj.status === 'interrupted') {
-            clearInterval(composeTimerRef.current);
-            setComposing(false);
-            setComposeState((prev) => ({
-              ...prev,
-              stage: `合成失败：${cj.error || '未知错误'}`,
-            }));
-            pushToast(`合成失败：${cj.error || '未知错误'}`, 'error');
-          } else {
-            setComposeState((prev) => ({
-              ...prev,
-              done: cj.done || 0,
-              total: cj.total || prev.total,
-              stage: cj.stage || '合成处理中…',
-            }));
-          }
-        } catch (err) {
-          clearInterval(composeTimerRef.current);
-          setComposing(false);
-          setComposeState((prev) => ({ ...prev, stage: `查询进度失败：${err.message}` }));
-        }
-      };
-
-      composeTimerRef.current = setInterval(pollCompose, 1200);
-      pollCompose();
+      pollComposeJob(data.compose_id);
     } catch (e) {
       setComposing(false);
       setComposeState((prev) => ({ ...prev, stage: `提交失败：${e.message}` }));
@@ -1703,7 +1715,7 @@ export default function App() {
   const voicedCount = shots.filter((s) => isVoiced(s, nativeSpeech)).length;
 
   const openProjectById = useCallback(
-    async (pid, preferredStep = null, { updateHistory = true, skipComposeRestore = false } = {}) => {
+    async (pid, preferredStep = null, { updateHistory = true, skipComposeRestore = false, silent = false } = {}) => {
       const r = await fetch(`/api/projects/${encodeURIComponent(pid)}`);
       const data = await r.json();
       if (!r.ok || !data.project) return false;
@@ -1721,7 +1733,7 @@ export default function App() {
       if (updateHistory) {
         pushBrowserPath(buildStudioPath(data.project.id, targetStep));
       }
-      pushToast(`已打开项目：${data.project.title}`, 'info');
+      if (!silent) pushToast(`已打开项目：${data.project.title}`, 'info');
       return true;
     },
     [applyProjectRecord, pushToast, restoreCompositionForProject]
@@ -2102,6 +2114,44 @@ export default function App() {
     pushToast(mounted ? `已把「${actor.name}」移出本项目` : `已挂载演员「${actor.name}」`, mounted ? 'info' : 'success');
   };
 
+  // ==================== 导演 Agent 联动 ====================
+  const sendAgentFromShot = (text, shotIndex0, autoRender) => {
+    setAgentOpen(true);
+    setAgentRequest({
+      id: Date.now(),
+      text,
+      focusShotIndex: shotIndex0 + 1,
+      autoRenderSingle: Boolean(autoRender),
+    });
+  };
+
+  const handleAgentProjectUpdated = useCallback(async () => {
+    const pid = stateRef.current.projectId;
+    if (!pid) return;
+    clearTimeout(saveTimerRef.current); // 丢弃待执行的自动保存，避免覆盖 Agent 在服务端的改动
+    await openProjectById(pid, activeStep, { updateHistory: false, skipComposeRestore: true, silent: true });
+    fetchAssets();
+  }, [activeStep, fetchAssets, openProjectById]);
+
+  const handleAgentJobStarted = useCallback(
+    (jobId, uids) => {
+      if (!jobId || !uids?.length) return;
+      setShots((prev) =>
+        prev.map((x) => (uids.includes(x.uid) ? { ...x, videoStatus: 'queued', videoError: '' } : x))
+      );
+      localStorage.setItem(
+        ACTIVE_BATCH_KEY,
+        JSON.stringify({ job_id: jobId, project_id: stateRef.current.projectId, submittedUids: uids, jobType: 'video' })
+      );
+      resumeBatchPolling(jobId, uids, 'video');
+    },
+    [resumeBatchPolling]
+  );
+
+  const renderShotFooter = (shot, idx) => (
+    <QuickReworkBar key={`rw_${shot.uid}`} shotIndex={idx} onSend={sendAgentFromShot} disabled={!projectId} />
+  );
+
   const handleClearRefVoice = (idOrIdx) => {
     setRefImages((prev) =>
       prev.map((item, idx) =>
@@ -2189,7 +2239,7 @@ export default function App() {
           }}
         />
       ) : (
-        <>
+        <div className={agentOpen ? 'lg:pr-[380px] transition-[padding]' : 'transition-[padding]'}>
           <StudioStepper
             activeStep={activeStep}
             onStepChange={navigateStep}
@@ -2282,6 +2332,7 @@ export default function App() {
               onChangeShotMotion={updateShotMotion}
               onCompileShot={(uid, m) => compileShots([uid], m)}
               compilingUids={compilingUids}
+              renderShotFooter={renderShotFooter}
               onChangeShotDialogue={updateShotDialogue}
               onChangeShotNarration={updateShotNarration}
               onChangeAllNarrations={updateAllNarrations}
@@ -2338,6 +2389,7 @@ export default function App() {
               onCompileShot={(uid, m) => compileShots([uid], m)}
               compilingUids={compilingUids}
               llmConfigured={Boolean(health?.llm_configured)}
+              renderShotFooter={renderShotFooter}
               onMoveUp={moveShotUp}
               onMoveDown={moveShotDown}
               onDuplicate={duplicateShot}
@@ -2429,8 +2481,21 @@ export default function App() {
               onPrevStep={() => navigateStep(2)}
             />
           )}
-        </>
+        </div>
       )}
+      {activeView === 'studio' && projectId ? (
+        <DirectorSidebar
+          projectId={projectId}
+          open={agentOpen}
+          onOpenChange={setAgentOpen}
+          request={agentRequest}
+          onRequestConsumed={() => setAgentRequest(null)}
+          onBeforeSend={() => saveProjectNow()}
+          onProjectUpdated={handleAgentProjectUpdated}
+          onJobStarted={handleAgentJobStarted}
+          onComposeStarted={pollComposeJob}
+        />
+      ) : null}
 
       <HistoryDrawer
         open={drawerOpen}
