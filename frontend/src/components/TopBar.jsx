@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FolderClock, Home, Layers, Pencil } from 'lucide-react';
+import { Drama, FolderClock, Home, Layers, Pencil } from 'lucide-react';
 
 export default function TopBar({
   activeView,
@@ -13,6 +13,7 @@ export default function TopBar({
   gpuProgress,
   onOpenHistory,
   historyCount,
+  onOpenAssets,
 }) {
   const [editingTitle, setEditingTitle] = useState(false);
 
@@ -141,6 +142,18 @@ export default function TopBar({
               />
             ) : null}
           </div>
+
+          {onOpenAssets ? (
+            <button
+              type="button"
+              onClick={onOpenAssets}
+              title="剧组资产库：演员库 & 音效库"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors cursor-pointer"
+            >
+              <Drama className="w-3.5 h-3.5 text-amber-300" />
+              <span className="hidden sm:inline">🎭 剧组资产库</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

@@ -1,0 +1,802 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  Drama,
+  Film,
+  Loader2,
+  Mic,
+  Music,
+  Pencil,
+  Play,
+  Plus,
+  Square,
+  Trash2,
+  Upload,
+  UserMinus,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import { useToast } from './ui/ToastProvider';
+import AutoGrowTextarea from './ui/AutoGrowTextarea';
+
+const EMPTY_FORM = {
+  id: '',
+  name: '',
+  persona: '',
+  imageFilename: '',
+  imageUrl: '',
+  imageBase64: '',
+  audioFilename: '',
+  audioUrl: '',
+  audioDuration: 0,
+};
+
+async function readJson(r) {
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function stageMedia(file) {
+  const r = await fetch('/api/actors/stage-media', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+  return readJson(r);
+}
+
+async function extractFromMedia(payload) {
+  const r = await fetch('/api/actors/extract-from-media', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return readJson(r);
+}
+
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error('读取图片失败'));
+    fr.readAsDataURL(file);
+  });
+}
+
+function useAudioPreview() {
+  const audioRef = useRef(null);
+  const [playingKey, setPlayingKey] = useState('');
+  useEffect(
+    () => () => {
+      if (audioRef.current) audioRef.current.pause();
+    },
+    []
+  );
+  const toggle = (key, url) => {
+    if (!url) return;
+    if (playingKey === key && audioRef.current) {
+      audioRef.current.pause();
+      setPlayingKey('');
+      return;
+    }
+    if (audioRef.current) audioRef.current.pause();
+    const a = new Audio(url);
+    audioRef.current = a;
+    a.onended = () => setPlayingKey('');
+    a.onerror = () => setPlayingKey('');
+    a.play()
+      .then(() => setPlayingKey(key))
+      .catch(() => setPlayingKey(''));
+  };
+  return { playingKey, toggle };
+}
+
+function ActorForm({ initial, onCancel, onSaved }) {
+  const { pushToast } = useToast();
+  const [form, setForm] = useState(initial || EMPTY_FORM);
+  const [source, setSource] = useState('video'); // video | upload
+  const [staged, setStaged] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [dragOver, setDragOver] = useState(false);
+  const [audioStart, setAudioStart] = useState(0);
+  const [audioDur, setAudioDur] = useState(10);
+  const [denoise, setDenoise] = useState(true);
+  const videoRef = useRef(null);
+  const imgInputRef = useRef(null);
+  const audInputRef = useRef(null);
+  const vidInputRef = useRef(null);
+
+  const patch = (p) => setForm((prev) => ({ ...prev, ...p }));
+
+  const handleStageVideo = async (file) => {
+    if (!file) return;
+    if (file.size > 150 * 1024 * 1024) {
+      pushToast('源视频最大支持 150MB', 'error');
+      return;
+    }
+    setBusy('stage');
+    try {
+      const st = await stageMedia(file);
+      setStaged(st);
+      setAudioStart(0);
+      pushToast(`已载入片段（${st.duration}s${st.hasAudio ? '' : '，无音轨'}）`, 'success');
+    } catch (e) {
+      pushToast(`上传源视频失败：${e.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleCaptureFrame = async () => {
+    if (!staged) return;
+    const sec = videoRef.current ? videoRef.current.currentTime : 0;
+    setBusy('frame');
+    try {
+      const res = await extractFromMedia({
+        staged_filename: staged.stagedFilename,
+        extract_frame: true,
+        frame_sec: sec,
+      });
+      patch({ imageFilename: res.imageFilename, imageUrl: res.imageUrl, imageBase64: '' });
+      pushToast(`已截取第 ${sec.toFixed(1)}s 画面作为定妆照`, 'success');
+    } catch (e) {
+      pushToast(`截帧失败：${e.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleExtractVoice = async (stagedFilename) => {
+    const fn = stagedFilename || staged?.stagedFilename;
+    if (!fn) return;
+    setBusy('voice');
+    try {
+      const res = await extractFromMedia({
+        staged_filename: fn,
+        extract_audio: true,
+        audio_start_sec: Math.max(0, Number(audioStart) || 0),
+        audio_duration_sec: Math.max(3, Math.min(25, Number(audioDur) || 10)),
+        denoise,
+      });
+      patch({ audioFilename: res.audioFilename, audioUrl: res.audioUrl, audioDuration: res.audioDuration });
+      pushToast(`已提取 ${res.audioDuration}s 降噪原声`, 'success');
+    } catch (e) {
+      pushToast(`提取原声失败：${e.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleUploadImage = async (file) => {
+    if (!file) return;
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      patch({ imageBase64: dataUrl, imageUrl: dataUrl, imageFilename: '' });
+    } catch (e) {
+      pushToast(e.message, 'error');
+    }
+  };
+
+  const handleUploadAudio = async (file) => {
+    if (!file) return;
+    setBusy('voice');
+    try {
+      const st = await stageMedia(file);
+      setBusy('');
+      await handleExtractVoice(st.stagedFilename);
+    } catch (e) {
+      pushToast(`上传音频失败：${e.message}`, 'error');
+      setBusy('');
+    }
+  };
+
+  const handleSave = async () => {
+    if (!form.name.trim()) {
+      pushToast('请填写演员名字', 'error');
+      return;
+    }
+    if (!form.imageFilename && !form.imageBase64) {
+      pushToast('请先截取或上传一张定妆照', 'error');
+      return;
+    }
+    setBusy('save');
+    try {
+      const body = {
+        id: form.id || undefined,
+        name: form.name.trim(),
+        persona: form.persona.trim(),
+        audio_filename: form.audioFilename || '',
+      };
+      if (form.imageBase64) body.image_base64 = form.imageBase64;
+      else body.image_filename = form.imageFilename;
+      const r = await fetch('/api/actors', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await readJson(r);
+      pushToast(`已保存演员「${data.actor.name}」`, 'success');
+      onSaved?.(data.actor);
+    } catch (e) {
+      pushToast(`保存失败：${e.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const inputCls =
+    'w-full rounded-lg border border-slate-700/80 bg-[#090d14] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500';
+
+  return (
+    <div className="rounded-xl border border-blue-500/30 bg-[#0c121e] p-3 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-slate-100">{form.id ? '编辑演员' : '新建演员'}</span>
+        <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-0.5">
+          {[
+            { v: 'video', label: '从影视片段一键提取', Icon: Film },
+            { v: 'upload', label: '直接上传图片 + 音频', Icon: Upload },
+          ].map(({ v, label, Icon }) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setSource(v)}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] cursor-pointer ${
+                source === v ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-3 h-3" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {source === 'video' ? (
+        <div className="space-y-2">
+          <input
+            ref={vidInputRef}
+            type="file"
+            accept="video/*,.mp4,.mov,.mkv,.webm"
+            className="hidden"
+            onChange={(e) => {
+              handleStageVideo(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          {staged ? (
+            <video
+              ref={videoRef}
+              src={staged.mediaUrl}
+              controls
+              preload="auto"
+              className="w-full max-h-[260px] rounded-lg bg-black border border-slate-800"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => vidInputRef.current?.click()}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                handleStageVideo(e.dataTransfer.files?.[0]);
+              }}
+              className={`w-full h-32 rounded-lg border-2 border-dashed flex flex-col items-center justify-center gap-1.5 text-xs cursor-pointer transition-colors ${
+                dragOver
+                  ? 'border-blue-400 bg-blue-500/10 text-blue-200'
+                  : 'border-slate-700 bg-[#090d14] text-slate-400 hover:border-blue-500/60'
+              }`}
+            >
+              {busy === 'stage' ? (
+                <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
+              ) : (
+                <Film className="w-5 h-5 text-blue-400" />
+              )}
+              <span>{busy === 'stage' ? '正在上传源视频…' : '拖入一段 MP4 / MOV 影视片段（≤150MB），或点击选择'}</span>
+            </button>
+          )}
+          {staged ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busy)}
+                onClick={handleCaptureFrame}
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-medium text-cyan-100 cursor-pointer"
+              >
+                {busy === 'frame' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
+                <span>📸 截取当前画面做头像</span>
+              </button>
+              <span className="text-[11px] text-slate-400">原声从</span>
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                value={audioStart}
+                onChange={(e) => setAudioStart(Math.max(0, Number(e.target.value) || 0))}
+                className="w-16 rounded border border-slate-700 bg-[#090d14] px-1.5 py-1 text-[11px] tabular-nums text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => setAudioStart(Number((videoRef.current?.currentTime || 0).toFixed(1)))}
+                className="rounded border border-slate-700 bg-[#111827] hover:bg-slate-800 px-1.5 py-1 text-[11px] text-slate-300 cursor-pointer"
+              >
+                设为起点
+              </button>
+              <span className="text-[11px] text-slate-400">截取</span>
+              <input
+                type="number"
+                min={3}
+                max={25}
+                value={audioDur}
+                onChange={(e) => setAudioDur(Math.max(3, Math.min(25, Number(e.target.value) || 10)))}
+                className="w-12 rounded border border-slate-700 bg-[#090d14] px-1.5 py-1 text-[11px] tabular-nums text-slate-100"
+              />
+              <span className="text-[11px] text-slate-400">秒</span>
+              <label className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                <input type="checkbox" checked={denoise} onChange={(e) => setDenoise(e.target.checked)} />
+                降噪
+              </label>
+              <button
+                type="button"
+                disabled={Boolean(busy) || !staged.hasAudio}
+                onClick={() => handleExtractVoice()}
+                title={staged.hasAudio ? '' : '该片段没有音轨'}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 cursor-pointer"
+              >
+                {busy === 'voice' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Mic className="w-3 h-3" />}
+                <span>🎙️ 降噪提取 {audioDur}s 原声</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setStaged(null)}
+                className="ml-auto text-[11px] text-slate-500 hover:text-slate-300 cursor-pointer"
+              >
+                换一段视频
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={imgInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp"
+            className="hidden"
+            onChange={(e) => {
+              handleUploadImage(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={audInputRef}
+            type="file"
+            accept=".wav,.mp3,.m4a,.ogg,.flac,.mp4,.mov"
+            className="hidden"
+            onChange={(e) => {
+              handleUploadAudio(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => imgInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer"
+          >
+            <Upload className="w-3 h-3 text-cyan-400" />
+            <span>上传定妆照</span>
+          </button>
+          <button
+            type="button"
+            disabled={Boolean(busy)}
+            onClick={() => audInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 disabled:opacity-45 px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer"
+          >
+            {busy === 'voice' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Mic className="w-3 h-3 text-emerald-400" />}
+            <span>上传原声（自动截取 {audioDur}s 降噪）</span>
+          </button>
+          <span className="text-[11px] text-slate-500">从第</span>
+          <input
+            type="number"
+            min={0}
+            step={0.5}
+            value={audioStart}
+            onChange={(e) => setAudioStart(Math.max(0, Number(e.target.value) || 0))}
+            className="w-14 rounded border border-slate-700 bg-[#090d14] px-1.5 py-1 text-[11px] tabular-nums text-slate-100"
+          />
+          <span className="text-[11px] text-slate-500">秒起</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3">
+        <div className="aspect-square rounded-lg border border-slate-800 bg-black overflow-hidden flex items-center justify-center">
+          {form.imageUrl ? (
+            <img src={form.imageUrl} alt="定妆照" className="w-full h-full object-cover" />
+          ) : (
+            <span className="text-[10px] text-slate-600">待截取头像</span>
+          )}
+        </div>
+        <div className="space-y-2 min-w-0">
+          <input
+            type="text"
+            value={form.name}
+            onChange={(e) => patch({ name: e.target.value })}
+            placeholder="演员名字（如：老白）"
+            className={inputCls}
+          />
+          <AutoGrowTextarea
+            minHeight={40}
+            value={form.persona}
+            onChange={(e) => patch({ persona: e.target.value })}
+            placeholder="人设与口癖备注（如：暴躁神经质、口头禅 Tight! Tight! Tight!）"
+            className={`${inputCls} leading-relaxed`}
+          />
+          {form.audioUrl ? (
+            <div className="flex items-center gap-2">
+              <audio src={form.audioUrl} controls className="h-8 flex-1 min-w-0" />
+              <span className="text-[11px] text-emerald-300 tabular-nums">{form.audioDuration}s</span>
+              <button
+                type="button"
+                onClick={() => patch({ audioFilename: '', audioUrl: '', audioDuration: 0 })}
+                className="text-[11px] text-slate-500 hover:text-rose-300 cursor-pointer"
+              >
+                移除
+              </button>
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500">未绑定原声（不开口的角色可以留空）</p>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 px-3 py-1.5 text-xs text-slate-300 cursor-pointer"
+        >
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(busy)}
+          onClick={handleSave}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-45 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+        >
+          {busy === 'save' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+          <span>保存入库</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SfxTab({ sfxList, onRefresh }) {
+  const { pushToast } = useToast();
+  const { playingKey, toggle } = useAudioPreview();
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(null);
+
+  const handleUpload = async (file) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const qs = new URLSearchParams({ name: name.trim() || file.name.replace(/\.[^.]+$/, '') });
+      const r = await fetch(`/api/sfx?${qs.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name) },
+        body: file,
+      });
+      const data = await readJson(r);
+      pushToast(`已入库音效「${data.sfx.name}」`, 'success');
+      setName('');
+      onRefresh?.();
+    } catch (e) {
+      pushToast(`上传音效失败：${e.message}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDelete = async (item) => {
+    if (!window.confirm(`确定从音效库删除「${item.name}」？`)) return;
+    const r = await fetch(`/api/sfx/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+    if (r.ok) {
+      pushToast('已删除音效', 'info');
+      onRefresh?.();
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".wav,.mp3,.m4a,.ogg,.flac"
+          className="hidden"
+          onChange={(e) => {
+            handleUpload(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="新音效名称（可选，如：拍桌子）"
+          className="flex-1 min-w-0 rounded-lg border border-slate-700/80 bg-[#090d14] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+        />
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-45 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+        >
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+          <span>上传 WAV / MP3</span>
+        </button>
+      </div>
+      <div className="divide-y divide-slate-800 rounded-xl border border-slate-800 bg-[#0c121e]">
+        {sfxList.length === 0 ? (
+          <p className="px-3 py-6 text-center text-xs text-slate-500">音效库还是空的</p>
+        ) : (
+          sfxList.map((s) => (
+            <div key={s.id} className="flex items-center gap-3 px-3 py-2.5">
+              <button
+                type="button"
+                onClick={() => toggle(s.id, s.url)}
+                disabled={!s.exists}
+                className="rounded-full border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/25 disabled:opacity-40 p-1.5 text-cyan-200 cursor-pointer"
+              >
+                {playingKey === s.id ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current" />}
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-100 truncate">{s.name}</span>
+                  <span className="rounded border border-slate-700 px-1 text-[10px] text-slate-400">{s.category}</span>
+                  <span className="text-[10px] text-slate-500 tabular-nums">
+                    {Number(s.duration || 0).toFixed(2)}s · 音量 {s.defaultVolume}
+                  </span>
+                </div>
+                {s.description ? <p className="text-[11px] text-slate-500 truncate">{s.description}</p> : null}
+              </div>
+              <span className="hidden md:inline text-[10px] font-mono text-slate-600">{s.id}</span>
+              <button
+                type="button"
+                onClick={() => handleDelete(s)}
+                title="删除"
+                className="rounded-lg p-1.5 text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function AssetLibraryModal({
+  open,
+  onClose,
+  actors = [],
+  sfxList = [],
+  refImages = [],
+  canEditProject = false,
+  onToggleActor,
+  onRefresh,
+}) {
+  const { pushToast } = useToast();
+  const [tab, setTab] = useState('actors');
+  const [formInit, setFormInit] = useState(null);
+  const { playingKey, toggle } = useAudioPreview();
+
+  useEffect(() => {
+    if (!open) return undefined;
+    onRefresh?.();
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  if (!open) return null;
+
+  const mountedIds = new Set(refImages.map((r) => r.actorId).filter(Boolean));
+
+  const handleDeleteActor = async (a) => {
+    if (!window.confirm(`确定从演员库删除「${a.name}」？（已挂载到项目里的角色不受影响）`)) return;
+    const r = await fetch(`/api/actors/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+    if (r.ok) {
+      pushToast('已删除演员', 'info');
+      onRefresh?.();
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-4xl mt-8 rounded-2xl border border-slate-800 bg-[#0d1320] shadow-2xl shadow-black/60">
+        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <Drama className="w-4 h-4 text-amber-300" />
+            <h2 className="text-sm font-bold text-slate-100">🎭 剧组资产库</h2>
+            <span className="text-[11px] text-slate-500">跨项目复用的演员与音效</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-0.5">
+              {[
+                { v: 'actors', label: `演员库 (${actors.length})`, Icon: Users },
+                { v: 'sfx', label: `音效库 (${sfxList.length})`, Icon: Music },
+              ].map(({ v, label, Icon }) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setTab(v)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs cursor-pointer ${
+                    tab === v ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {tab === 'actors' ? (
+            <>
+              {formInit ? (
+                <ActorForm
+                  key={formInit.id || 'new'}
+                  initial={formInit}
+                  onCancel={() => setFormInit(null)}
+                  onSaved={() => {
+                    setFormInit(null);
+                    onRefresh?.();
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setFormInit({ ...EMPTY_FORM })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-3 py-1.5 text-xs font-semibold text-blue-100 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>+ 新建演员</span>
+                </button>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                {actors.map((a) => {
+                  const mounted = mountedIds.has(a.id);
+                  const full = !mounted && refImages.length >= 5;
+                  return (
+                    <div
+                      key={a.id}
+                      className={`rounded-xl border overflow-hidden bg-[#0c121e] flex flex-col ${
+                        mounted ? 'border-emerald-500/50' : 'border-slate-800'
+                      }`}
+                    >
+                      <div className="relative aspect-square bg-black">
+                        {a.imageUrl ? (
+                          <img src={a.imageUrl} alt={a.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[11px] text-slate-600">
+                            无头像
+                          </div>
+                        )}
+                        {a.hasVoice ? (
+                          <button
+                            type="button"
+                            onClick={() => toggle(a.id, a.audioUrl)}
+                            className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-950/90 border border-emerald-400/50 px-2 py-0.5 text-[10px] text-emerald-200 cursor-pointer"
+                          >
+                            {playingKey === a.id ? (
+                              <Square className="w-2.5 h-2.5 fill-current" />
+                            ) : (
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                            )}
+                            <span>{a.audioDuration}s 原声</span>
+                          </button>
+                        ) : (
+                          <span className="absolute bottom-1.5 right-1.5 rounded-full bg-slate-950/85 border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">
+                            无台词
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2.5 flex-1 flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-slate-100 truncate">{a.name}</span>
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              title="编辑"
+                              onClick={() =>
+                                setFormInit({
+                                  ...EMPTY_FORM,
+                                  id: a.id,
+                                  name: a.name,
+                                  persona: a.persona,
+                                  imageFilename: a.imageFilename,
+                                  imageUrl: a.imageUrl,
+                                  audioFilename: a.audioFilename,
+                                  audioUrl: a.audioUrl,
+                                  audioDuration: a.audioDuration,
+                                })
+                              }
+                              className="rounded p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title="删除"
+                              onClick={() => handleDeleteActor(a)}
+                              className="rounded p-1 text-slate-500 hover:text-rose-300 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] leading-snug text-slate-400 line-clamp-2 min-h-[2.4em]" title={a.persona}>
+                          {a.persona || '暂无人设备注'}
+                        </p>
+                        {canEditProject ? (
+                          <button
+                            type="button"
+                            disabled={full || !a.imageUrl}
+                            onClick={() => onToggleActor?.(a)}
+                            title={full ? '当前项目最多挂载 5 位演员' : ''}
+                            className={`mt-auto inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                              mounted
+                                ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-rose-500/15 hover:text-rose-200 hover:border-rose-500/40'
+                                : 'border border-slate-700 bg-[#111827] text-slate-200 hover:bg-slate-800'
+                            }`}
+                          >
+                            {mounted ? <UserMinus className="w-3 h-3" /> : <UserPlus className="w-3 h-3" />}
+                            <span>{mounted ? '已加入（点击移出）' : '加入当前项目'}</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {actors.length === 0 ? (
+                <p className="text-center text-xs text-slate-500 py-6">
+                  演员库还是空的，点「+ 新建演员」拖入一段影视片段即可建档
+                </p>
+              ) : null}
+            </>
+          ) : (
+            <SfxTab sfxList={sfxList} onRefresh={onRefresh} />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

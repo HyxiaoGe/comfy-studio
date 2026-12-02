@@ -247,6 +247,9 @@ export default function StepOneScript({
   onBindRefVoice,
   onClearRefVoice,
   bindingVoiceKey = '',
+  actors = [],
+  onToggleActor,
+  onOpenAssetLibrary,
   kontextReady = false,
   h3Ref2vReady = false,
 }) {
@@ -662,6 +665,55 @@ export default function StepOneScript({
             </div>
           </div>
 
+          {/* 从演员库快速选角 */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-amber-200">从演员库快速选角</span>
+              {onOpenAssetLibrary ? (
+                <button
+                  type="button"
+                  onClick={onOpenAssetLibrary}
+                  className="text-[10px] text-slate-400 hover:text-amber-200 cursor-pointer"
+                >
+                  管理演员库 →
+                </button>
+              ) : null}
+            </div>
+            {actors.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {actors.map((a) => {
+                  const mounted = refImages.some((r) => r.actorId === a.id);
+                  const disabled = !a.imageUrl || (!mounted && refImages.length >= 5);
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => onToggleActor?.(a)}
+                      title={`${a.name}${a.persona ? `：${a.persona}` : ''}${mounted ? '（点击移出本项目）' : ''}`}
+                      className={`inline-flex items-center gap-1.5 rounded-full border pl-0.5 pr-2 py-0.5 text-[11px] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        mounted
+                          ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-100'
+                          : 'border-slate-700 bg-[#090d14] text-slate-300 hover:border-amber-400/50'
+                      }`}
+                    >
+                      {a.imageUrl ? (
+                        <img src={a.imageUrl} alt={a.name} className="w-5 h-5 rounded-full object-cover" />
+                      ) : (
+                        <span className="w-5 h-5 rounded-full bg-slate-800" />
+                      )}
+                      <span>{a.name}</span>
+                      {a.hasVoice ? <Volume2 className="w-2.5 h-2.5 text-emerald-400" /> : null}
+                      {mounted ? <Check className="w-3 h-3 text-emerald-300" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[10px] text-slate-500">演员库为空，可在顶栏「🎭 剧组资产库」新建演员</p>
+            )}
+          </div>
+
           <input
             ref={refInputRef}
             type="file"
@@ -850,7 +902,7 @@ export default function StepOneScript({
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-slate-700/80 hover:border-emerald-500/60 bg-[#090d14]/60 py-2 text-xs text-slate-400 hover:text-emerald-200 transition-colors cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5 text-emerald-400" />
-              <span>上传单人角色参考图（最多 3 张）</span>
+              <span>上传单人角色参考图（最多 5 张）</span>
             </button>
           )}
           <p className="text-[10px] text-slate-500 leading-relaxed">

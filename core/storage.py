@@ -96,6 +96,45 @@ class StudioStorage:
                 updated_at REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS actors (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                persona TEXT NOT NULL DEFAULT '',
+                image_filename TEXT NOT NULL DEFAULT '',
+                audio_filename TEXT NOT NULL DEFAULT '',
+                audio_duration REAL NOT NULL DEFAULT 0.0,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sfx_assets (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'prop',
+                description TEXT NOT NULL DEFAULT '',
+                filename TEXT NOT NULL,
+                duration REAL NOT NULL DEFAULT 0.0,
+                default_volume REAL NOT NULL DEFAULT 1.35,
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS studio_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT,
+                updated_at REAL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                meta_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_messages_proj ON agent_messages(project_id, created_at);
+
             CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_comp_created ON compositions(created_at DESC);
@@ -565,3 +604,224 @@ class StudioStorage:
             if os.path.exists(fpath):
                 os.remove(fpath)
         return True
+
+    # -------------------- Actors (剧组演员库) --------------------
+
+    @staticmethod
+    def _row_to_actor(row):
+        if row is None:
+            return None
+        tags = _json_loads(row["tags_json"], [])
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "persona": row["persona"] or "",
+            "image_filename": row["image_filename"] or "",
+            "audio_filename": row["audio_filename"] or "",
+            "audio_duration": float(row["audio_duration"] or 0.0),
+            "tags": tags if isinstance(tags, list) else [],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_actors(self):
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM actors ORDER BY created_at ASC").fetchall()
+        return [self._row_to_actor(r) for r in rows]
+
+    def get_actor(self, actor_id):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM actors WHERE id = ?", (actor_id,)).fetchone()
+        return self._row_to_actor(row)
+
+    def count_actors(self):
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM actors").fetchone()[0])
+
+    def upsert_actor(self, data):
+        now = time.time()
+        aid = (str(data.get("id") or "")).strip() or f"actor_{uuid.uuid4().hex[:10]}"
+        name = (str(data.get("name") or "")).strip() or "未命名演员"
+        tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+        try:
+            a_dur = float(data.get("audio_duration") or 0.0)
+        except (TypeError, ValueError):
+            a_dur = 0.0
+        with self._lock:
+            existing = self._conn.execute("SELECT created_at FROM actors WHERE id = ?", (aid,)).fetchone()
+            created_at = existing["created_at"] if existing else now
+            self._conn.execute(
+                """
+                INSERT INTO actors (id, name, persona, image_filename, audio_filename, audio_duration,
+                                    tags_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    persona = excluded.persona,
+                    image_filename = excluded.image_filename,
+                    audio_filename = excluded.audio_filename,
+                    audio_duration = excluded.audio_duration,
+                    tags_json = excluded.tags_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    aid, name, str(data.get("persona") or ""),
+                    str(data.get("image_filename") or ""), str(data.get("audio_filename") or ""),
+                    a_dur, _json_dumps(tags), created_at, now,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM actors WHERE id = ?", (aid,)).fetchone()
+        return self._row_to_actor(row)
+
+    def delete_actor(self, actor_id):
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM actors WHERE id = ?", (actor_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # -------------------- SFX (音效库) --------------------
+
+    @staticmethod
+    def _row_to_sfx(row):
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "category": row["category"] or "prop",
+            "description": row["description"] or "",
+            "filename": row["filename"],
+            "duration": float(row["duration"] or 0.0),
+            "default_volume": float(row["default_volume"] or 1.35),
+            "created_at": row["created_at"],
+        }
+
+    def list_sfx(self):
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM sfx_assets ORDER BY created_at ASC").fetchall()
+        return [self._row_to_sfx(r) for r in rows]
+
+    def get_sfx(self, sfx_id):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM sfx_assets WHERE id = ?", (sfx_id,)).fetchone()
+        return self._row_to_sfx(row)
+
+    def count_sfx(self):
+        with self._lock:
+            return int(self._conn.execute("SELECT COUNT(*) FROM sfx_assets").fetchone()[0])
+
+    def upsert_sfx(self, data):
+        now = time.time()
+        sid = (str(data.get("id") or "")).strip() or f"sfx_{uuid.uuid4().hex[:10]}"
+        try:
+            dur = float(data.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            dur = 0.0
+        try:
+            vol = float(data.get("default_volume") if data.get("default_volume") is not None else 1.35)
+        except (TypeError, ValueError):
+            vol = 1.35
+        with self._lock:
+            existing = self._conn.execute("SELECT created_at FROM sfx_assets WHERE id = ?", (sid,)).fetchone()
+            created_at = existing["created_at"] if existing else now
+            self._conn.execute(
+                """
+                INSERT INTO sfx_assets (id, name, category, description, filename, duration, default_volume, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    category = excluded.category,
+                    description = excluded.description,
+                    filename = excluded.filename,
+                    duration = excluded.duration,
+                    default_volume = excluded.default_volume
+                """,
+                (
+                    sid, (str(data.get("name") or "")).strip() or "未命名音效",
+                    str(data.get("category") or "prop"), str(data.get("description") or ""),
+                    str(data.get("filename") or ""), dur, vol, created_at,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM sfx_assets WHERE id = ?", (sid,)).fetchone()
+        return self._row_to_sfx(row)
+
+    def delete_sfx(self, sfx_id):
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM sfx_assets WHERE id = ?", (sfx_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # -------------------- Studio Settings (键值配置) --------------------
+
+    def get_setting(self, key, default=None):
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM studio_settings WHERE key = ?", (key,)).fetchone()
+        if row is None or row["value"] is None:
+            return default
+        return row["value"]
+
+    def get_all_settings(self):
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value FROM studio_settings").fetchall()
+        return {r["key"]: r["value"] for r in rows}
+
+    def set_setting(self, key, value):
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO studio_settings (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, None if value is None else str(value), time.time()),
+            )
+            self._conn.commit()
+
+    # -------------------- Agent Messages (导演对话) --------------------
+
+    @staticmethod
+    def _row_to_agent_msg(row):
+        meta = _json_loads(row["meta_json"], {})
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "role": row["role"],
+            "content": row["content"] or "",
+            "meta": meta if isinstance(meta, dict) else {},
+            "created_at": row["created_at"],
+        }
+
+    def add_agent_message(self, project_id, role, content="", meta=None):
+        mid = f"msg_{uuid.uuid4().hex[:12]}"
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO agent_messages (id, project_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (mid, project_id or "", role, content or "", _json_dumps(meta or {}), now),
+            )
+            self._conn.commit()
+        return {"id": mid, "project_id": project_id or "", "role": role, "content": content or "",
+                "meta": meta or {}, "created_at": now}
+
+    def update_agent_message_meta(self, msg_id, meta):
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE agent_messages SET meta_json = ? WHERE id = ?", (_json_dumps(meta or {}), msg_id)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_agent_messages(self, project_id, limit=200):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM agent_messages WHERE project_id = ? ORDER BY created_at ASC LIMIT ?",
+                (project_id or "", int(limit)),
+            ).fetchall()
+        return [self._row_to_agent_msg(r) for r in rows]
+
+    def clear_agent_messages(self, project_id):
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM agent_messages WHERE project_id = ?", (project_id or "",))
+            self._conn.commit()
+            return cur.rowcount

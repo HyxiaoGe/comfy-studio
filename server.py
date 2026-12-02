@@ -7,11 +7,16 @@ Comfy Studio 本地 Web 工作台与 HTTP API 服务
 """
 
 import argparse
+import base64
+import email.parser
+import email.policy
 import json
 import mimetypes
 import os
 import queue
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,6 +28,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 
+from core.asset_library import (  # noqa: E402
+    compute_rms_windows,
+    ensure_asset_dirs,
+    extract_still_frame,
+    mix_sfx_into_video,
+    plan_sfx_timestamps,
+    prune_staging,
+    raw_backup_path,
+    seed_assets,
+)
 from core.bgm_runner import build_bgm_workflow  # noqa: E402
 from core.cloud_video_client import (  # noqa: E402
     generate_cloud_video,
@@ -101,6 +116,17 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
 COMPOSED_DIR = os.path.join(BASE_DIR, "outputs", "composed")
+ASSETS_DIR = os.path.join(BASE_DIR, "outputs", "assets")
+ACTOR_DIR = os.path.join(ASSETS_DIR, "actors")
+SFX_DIR = os.path.join(ASSETS_DIR, "sfx")
+STAGING_DIR = os.path.join(ASSETS_DIR, "_staging")
+PRESETS_SFX_DIR = os.path.join(BASE_DIR, "presets", "sfx")
+STAGE_MAX_BYTES = 150 * 1024 * 1024
+STAGE_EXTS = (
+    ".mp4", ".mov", ".mkv", ".webm", ".m4v",
+    ".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac",
+    ".png", ".jpg", ".jpeg", ".webp",
+)
 DB_PATH = os.path.join(BASE_DIR, "outputs", "studio.db")
 CLIENT_ID = str(uuid.uuid4())
 
@@ -207,6 +233,228 @@ def _safe_filename(name):
         and "\\" not in name
         and ".." not in name
     )
+
+
+def resolve_ref_image_path(filename):
+    """角色参考图路径解析：演员库受保护目录优先，其次旧版 outputs/images（新旧项目 100% 互通）。"""
+    fn = str(filename or "").strip()
+    if not _safe_filename(fn):
+        return ""
+    for d in (ACTOR_DIR, OUT_DIR):
+        cand = os.path.join(d, fn)
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def resolve_ref_audio_path(filename):
+    """角色参考原声路径解析：演员库受保护目录优先，其次旧版 outputs/audio。"""
+    fn = str(filename or "").strip()
+    if not _safe_filename(fn):
+        return ""
+    for d in (ACTOR_DIR, AUDIO_DIR):
+        cand = os.path.join(d, fn)
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _configure_output_paths(outputs_root):
+    """统一设置所有输出 / 资产目录（支持 --outputs-dir 隔离测试环境）。"""
+    global OUT_DIR, VIDEO_DIR, SUB_VIDEO_CACHE_DIR, AUDIO_DIR, TTS_DIR, COMPOSED_DIR  # noqa: PLW0603
+    global ASSETS_DIR, ACTOR_DIR, SFX_DIR, STAGING_DIR  # noqa: PLW0603
+    root = os.path.abspath(outputs_root)
+    OUT_DIR = os.path.join(root, "images")
+    VIDEO_DIR = os.path.join(root, "videos")
+    SUB_VIDEO_CACHE_DIR = os.path.join(VIDEO_DIR, "_sub_cache")
+    AUDIO_DIR = os.path.join(root, "audio")
+    TTS_DIR = os.path.join(root, "tts")
+    COMPOSED_DIR = os.path.join(root, "composed")
+    ASSETS_DIR = os.path.join(root, "assets")
+    ACTOR_DIR = os.path.join(ASSETS_DIR, "actors")
+    SFX_DIR = os.path.join(ASSETS_DIR, "sfx")
+    STAGING_DIR = os.path.join(ASSETS_DIR, "_staging")
+
+
+def _studio_asset_url(kind, filename):
+    fn = str(filename or "").strip()
+    if not fn:
+        return ""
+    return f"/studio-assets/{kind}/{urllib.parse.quote(fn)}"
+
+
+def public_actor(actor):
+    if not actor:
+        return None
+    img = actor.get("image_filename") or ""
+    aud = actor.get("audio_filename") or ""
+    return {
+        "id": actor["id"],
+        "name": actor["name"],
+        "persona": actor.get("persona") or "",
+        "imageFilename": img,
+        "imageUrl": _studio_asset_url("actors", img) if img and resolve_ref_image_path(img) else "",
+        "audioFilename": aud,
+        "audioUrl": _studio_asset_url("actors", aud) if aud and resolve_ref_audio_path(aud) else "",
+        "audioDuration": actor.get("audio_duration") or 0.0,
+        "hasVoice": bool(aud and resolve_ref_audio_path(aud)),
+        "tags": actor.get("tags") or [],
+        "createdAt": actor.get("created_at"),
+        "updatedAt": actor.get("updated_at"),
+    }
+
+
+def public_sfx(item):
+    if not item:
+        return None
+    fn = item.get("filename") or ""
+    return {
+        "id": item["id"],
+        "name": item["name"],
+        "category": item.get("category") or "prop",
+        "description": item.get("description") or "",
+        "filename": fn,
+        "url": _studio_asset_url("sfx", fn) if fn else "",
+        "duration": item.get("duration") or 0.0,
+        "defaultVolume": item.get("default_volume") or 1.35,
+        "exists": bool(fn and os.path.isfile(os.path.join(SFX_DIR, fn))),
+        "createdAt": item.get("created_at"),
+    }
+
+
+def _sanitize_stem(name, fallback="file", limit=32):
+    stem = "".join(ch for ch in os.path.splitext(str(name or ""))[0] if ch.isalnum() or ch in ("-", "_"))
+    return stem[:limit] or fallback
+
+
+def _decode_base64_payload(raw):
+    """支持纯 base64 或 data:URL；返回 (bytes, ext_hint)。"""
+    text = str(raw or "").strip()
+    ext_hint = ""
+    m = re.match(r"^data:([\w/+.-]+);base64,(.*)$", text, flags=re.S)
+    if m:
+        mime = m.group(1).lower()
+        text = m.group(2)
+        ext_hint = {
+            "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/webp": ".webp",
+            "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav", "audio/mpeg": ".mp3",
+        }.get(mime, "")
+    return base64.b64decode(text), ext_hint
+
+
+def _adopt_into_actor_dir(filename, legacy_dir):
+    """把旧目录（outputs/images 或 outputs/audio）里已存在的素材复制进受保护演员库目录。"""
+    fn = str(filename or "").strip()
+    if not fn or not _safe_filename(fn):
+        return ""
+    dst = os.path.join(ACTOR_DIR, fn)
+    if os.path.isfile(dst):
+        return fn
+    src = os.path.join(legacy_dir, fn)
+    if os.path.isfile(src):
+        os.makedirs(ACTOR_DIR, exist_ok=True)
+        shutil.copy2(src, dst)
+        return fn
+    stg = os.path.join(STAGING_DIR, fn)
+    if os.path.isfile(stg):
+        os.makedirs(ACTOR_DIR, exist_ok=True)
+        shutil.copy2(stg, dst)
+        return fn
+    return ""
+
+
+def _find_project_shot(proj, shot_uid=None, shot_index=None):
+    shots = (proj or {}).get("shots") or []
+    if shot_uid:
+        for idx, s in enumerate(shots):
+            if isinstance(s, dict) and s.get("uid") == shot_uid:
+                return idx, s
+    if shot_index is not None:
+        try:
+            i = int(shot_index)
+        except (TypeError, ValueError):
+            return -1, None
+        if 0 <= i < len(shots) and isinstance(shots[i], dict):
+            return i, shots[i]
+    return -1, None
+
+
+def mix_shot_sfx(project_id, sfx_id, shot_uid=None, shot_index=None, mode="auto_avoid_speech",
+                 timestamps_ms=None, volume=None):
+    """
+    单镜音效混音（Phase 1 核心，Agent 的 mix_shot_sfx 工具复用）：
+    始终以 `<stem>__raw.mp4` 干净底片为基础重混，避免反复叠加爆音；混音后刷新字幕预览缓存。
+    """
+    st = get_store()
+    proj = st.get_project(project_id)
+    if proj is None:
+        raise LookupError("找不到该项目")
+    idx, shot = _find_project_shot(proj, shot_uid=shot_uid, shot_index=shot_index)
+    if shot is None:
+        raise LookupError("找不到该镜头")
+    vfn = str(shot.get("videoFilename") or "").strip()
+    if not vfn or not _safe_filename(vfn):
+        raise ValueError(f"第 {idx + 1} 镜还没有生成视频，无法混音")
+    vpath = os.path.join(VIDEO_DIR, vfn)
+    if not os.path.isfile(vpath):
+        raise FileNotFoundError(f"找不到第 {idx + 1} 镜视频文件：{vfn}")
+    sfx = st.get_sfx(sfx_id)
+    if sfx is None:
+        raise LookupError(f"音效库中没有该音效：{sfx_id}")
+    spath = os.path.join(SFX_DIR, sfx["filename"])
+    if not os.path.isfile(spath):
+        raise FileNotFoundError(f"音效文件缺失：{sfx['filename']}")
+    try:
+        vol = float(volume) if volume is not None else float(sfx.get("default_volume") or 1.55)
+    except (TypeError, ValueError):
+        vol = 1.55
+    norm_mode = "timestamps" if str(mode or "").strip().lower() == "timestamps" else "auto_avoid_speech"
+    raw_path = raw_backup_path(vpath)
+    base_for_analysis = raw_path if os.path.isfile(raw_path) else vpath
+    info = probe_media_info(base_for_analysis)
+    if norm_mode == "timestamps":
+        stamps = [int(t) for t in (timestamps_ms or []) if isinstance(t, (int, float)) and not isinstance(t, bool)]
+        if not stamps:
+            raise ValueError("timestamps 模式需要提供 timestamps_ms 毫秒数组")
+    else:
+        rms = compute_rms_windows(base_for_analysis, win_ms=100)
+        stamps = plan_sfx_timestamps(rms, sfx_duration=sfx.get("duration") or 0.3,
+                                     video_duration=info.get("duration") or 5.0, win_ms=100)
+    res = mix_sfx_into_video(vpath, spath, stamps, volume=vol)
+    new_info = probe_media_info(vpath)
+    mix_meta = {
+        "sfxId": sfx["id"],
+        "sfxName": sfx["name"],
+        "mode": norm_mode,
+        "timestampsMs": res["timestamps_ms"],
+        "volume": res["volume"],
+        "mixedAt": time.time(),
+    }
+    new_ver = int(shot.get("videoVer") or 0) + 1
+    st.patch_project_shot(project_id, shot["uid"], {
+        "videoVer": new_ver,
+        "videoHasAudio": True,
+        "videoDuration": round(float(new_info.get("duration") or shot.get("videoDuration") or 0.0), 2),
+        "sfxMix": mix_meta,
+    })
+    narr = str(shot.get("narration") or "").strip()
+    if narr:
+        try:
+            render_subtitled_video_preview(vpath, narr, SUB_VIDEO_CACHE_DIR)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True,
+        "shot_uid": shot["uid"],
+        "shot_index": idx,
+        "videoFilename": vfn,
+        "videoVer": new_ver,
+        "timestamps_ms": res["timestamps_ms"],
+        "volume": res["volume"],
+        "sfx_id": sfx["id"],
+        "sfx_name": sfx["name"],
+        "mode": norm_mode,
+    }
 
 
 def _normalize_size(width, height):
@@ -359,7 +607,7 @@ def new_video_job(
         ref_labels.append(str(r.get("name") or f"角色{char_slot}").strip() or f"角色{char_slot}")
         if len(clean_refs) <= 5:
             afn = str(r.get("audioFilename") or r.get("audio_filename") or "").strip()
-            if _safe_filename(afn) and os.path.isfile(os.path.join(AUDIO_DIR, afn)):
+            if _safe_filename(afn) and resolve_ref_audio_path(afn):
                 char_audio_map[char_slot] = afn
 
     norm_cmodel = (cloud_model or "wan2.6-i2v-flash").strip()
@@ -633,9 +881,9 @@ def run_job(job_id):
         is_cloud = prov == "bailian"
         is_local_r2v = prov == "local_r2v"
         ref_paths = [
-            os.path.join(OUT_DIR, fn)
+            resolve_ref_image_path(fn)
             for fn in (job.get("ref_filenames") or [])
-            if _safe_filename(fn) and os.path.isfile(os.path.join(OUT_DIR, fn))
+            if resolve_ref_image_path(fn)
         ]
         uploaded_r2v_refs = []
         uploaded_ref_cache = {}
@@ -658,8 +906,8 @@ def run_job(job_id):
                 uploaded_r2v_refs.append(up_name)
                 uploaded_ref_cache[os.path.basename(rp)] = up_name
             for afn in (job.get("ref_audio_filenames") or [])[:5]:
-                ap = os.path.join(AUDIO_DIR, afn)
-                if _safe_filename(afn) and os.path.isfile(ap):
+                ap = resolve_ref_audio_path(afn)
+                if ap:
                     uploaded_audio_cache[afn] = upload_image(COMFYUI, ap)
             template = load_json(REF2V_WORKFLOW_PATH)
         elif is_cloud:
@@ -840,8 +1088,8 @@ def run_job(job_id):
                 "Windows ComfyUI 尚未检测到 FLUX.1 Kontext 模型文件，请先放好权重并重启 ComfyUI，或改用 SDXL 模式"
             )
         for idx, r in enumerate(job.get("ref_images") or []):
-            r_path = os.path.join(OUT_DIR, r["filename"])
-            if os.path.isfile(r_path):
+            r_path = resolve_ref_image_path(r["filename"])
+            if r_path:
                 uploaded_ref_names.append(upload_image(COMFYUI, r_path))
                 uploaded_ref_labels.append(str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}")
         if not uploaded_ref_names:
@@ -1265,7 +1513,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "文件名不对"}, 400)
                 return
             ctype, _enc = mimetypes.guess_type(name)
-            self._file(os.path.join(AUDIO_DIR, name), ctype or "audio/mpeg", support_range=True)
+            a_path = os.path.join(AUDIO_DIR, name)
+            if not os.path.isfile(a_path):
+                a_path = resolve_ref_audio_path(name) or a_path
+            self._file(a_path, ctype or "audio/mpeg", support_range=True)
         elif path.startswith("/tts/"):
             name = path[len("/tts/"):]
             if not _safe_filename(name):
@@ -1279,7 +1530,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "文件名不对"}, 400)
                 return
             ctype, _enc = mimetypes.guess_type(name)
-            self._file(os.path.join(OUT_DIR, name), ctype or "application/octet-stream")
+            r_path = os.path.join(OUT_DIR, name)
+            if not os.path.isfile(r_path):
+                r_path = resolve_ref_image_path(name) or r_path
+            self._file(r_path, ctype or "application/octet-stream")
+        elif path.startswith("/studio-assets/"):
+            self._serve_studio_asset(path[len("/studio-assets/"):])
+        elif path == "/api/actors":
+            self._json({"actors": [public_actor(a) for a in get_store().list_actors()]})
+        elif path == "/api/sfx":
+            self._json({"sfx": [public_sfx(s) for s in get_store().list_sfx()]})
         elif path.startswith("/api/subtitled-video/"):
             name = urllib.parse.unquote(path[len("/api/subtitled-video/"):])
             if not _safe_filename(name):
@@ -1330,7 +1590,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self._serve_frontend_asset(path):
             return
         elif (
-            not path.startswith(("/api/", "/assets/", "/results/", "/videos/", "/tts/", "/audio/", "/composed/"))
+            not path.startswith((
+                "/api/", "/assets/", "/studio-assets/", "/results/", "/videos/", "/tts/", "/audio/", "/composed/",
+            ))
             and "." not in os.path.basename(path)
         ):
             dist_index = os.path.join(WEB_DIST_DIR, "index.html")
@@ -1365,6 +1627,16 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_extract_ref_voice()
         elif path == "/api/upload-image":
             self._handle_upload_binary(OUT_DIR, (".png", ".jpg", ".jpeg", ".webp"), 20 * 1024 * 1024, "/results/")
+        elif path == "/api/actors":
+            self._handle_save_actor()
+        elif path == "/api/actors/stage-media":
+            self._handle_stage_media()
+        elif path == "/api/actors/extract-from-media":
+            self._handle_extract_from_media()
+        elif path == "/api/sfx":
+            self._handle_save_sfx()
+        elif path == "/api/shots/mix-sfx":
+            self._handle_mix_sfx()
         else:
             self._json({"error": "没有这个地址"}, 404)
 
@@ -1382,8 +1654,335 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "找不到该成片记录"}, 404)
                 return
             self._json({"ok": True})
+        elif path.startswith("/api/actors/"):
+            aid = urllib.parse.unquote(path[len("/api/actors/"):])
+            if not get_store().delete_actor(aid):
+                self._json({"error": "找不到该演员"}, 404)
+                return
+            self._json({"ok": True})
+        elif path.startswith("/api/sfx/"):
+            sid = urllib.parse.unquote(path[len("/api/sfx/"):])
+            st = get_store()
+            item = st.get_sfx(sid)
+            if item is None or not st.delete_sfx(sid):
+                self._json({"error": "找不到该音效"}, 404)
+                return
+            fn = item.get("filename") or ""
+            still_used = any(s.get("filename") == fn for s in st.list_sfx())
+            if fn and _safe_filename(fn) and not still_used and fn.startswith("sfx_up_"):
+                try:
+                    os.remove(os.path.join(SFX_DIR, fn))
+                except OSError:
+                    pass
+            self._json({"ok": True})
         else:
             self._json({"error": "没有这个地址"}, 404)
+
+    # -------------------- Phase 1：剧组资产库（演员 / 音效 / 单镜混音） --------------------
+
+    def _serve_studio_asset(self, rest):
+        rest = urllib.parse.unquote(rest or "")
+        kind, _sep, name = rest.partition("/")
+        base = {"actors": ACTOR_DIR, "sfx": SFX_DIR, "staging": STAGING_DIR}.get(kind)
+        if not base or not _safe_filename(name):
+            self._json({"error": "文件名不对"}, 400)
+            return
+        fpath = os.path.join(base, name)
+        if not os.path.isfile(fpath):
+            self._json({"error": "找不到文件"}, 404)
+            return
+        ctype, _enc = mimetypes.guess_type(name)
+        if name.lower().endswith(".wav"):
+            ctype = "audio/wav"
+        self._file(fpath, ctype or "application/octet-stream", support_range=True)
+
+    def _reject_body(self, msg, code=400):
+        # 未读完的请求体会污染 keep-alive 连接，出错时直接关闭连接
+        self.close_connection = True
+        self._json({"error": msg}, code)
+
+    def _handle_stage_media(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > STAGE_MAX_BYTES:
+            self._reject_body(f"文件大小不合法（最大 {STAGE_MAX_BYTES // (1024 * 1024)} MB）", 413 if length > 0 else 400)
+            return
+        os.makedirs(STAGING_DIR, exist_ok=True)
+        prune_staging(STAGING_DIR)
+        ctype = self.headers.get("Content-Type") or ""
+        out_name = ""
+        out_path = ""
+        if ctype.lower().startswith("multipart/form-data"):
+            body = self.rfile.read(length)
+            head = ("Content-Type: %s\r\nMIME-Version: 1.0\r\n\r\n" % ctype).encode("utf-8", "replace")
+            try:
+                msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(head + body)
+            except Exception:  # noqa: BLE001
+                self._json({"error": "multipart 解析失败"}, 400)
+                return
+            payload = None
+            raw_name = ""
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    fn = part.get_filename()
+                    if fn:
+                        raw_name = os.path.basename(fn.strip())
+                        payload = part.get_payload(decode=True) or b""
+                        break
+            if payload is None:
+                self._json({"error": "multipart 中没有找到文件字段"}, 400)
+                return
+            ext = os.path.splitext(raw_name)[1].lower()
+            if ext not in STAGE_EXTS:
+                self._json({"error": f"不支持的媒体格式：{ext or '未知'}"}, 400)
+                return
+            out_name = f"stg_{_sanitize_stem(raw_name, 'media', 24)}_{uuid.uuid4().hex[:8]}{ext}"
+            out_path = os.path.join(STAGING_DIR, out_name)
+            with open(out_path, "wb") as f:
+                f.write(payload)
+        else:
+            raw_name = urllib.parse.unquote(self.headers.get("X-Filename") or "media.mp4")
+            raw_name = os.path.basename(raw_name.strip()) or "media.mp4"
+            ext = os.path.splitext(raw_name)[1].lower()
+            if ext not in STAGE_EXTS:
+                self._reject_body(f"不支持的媒体格式：{ext or '未知'}")
+                return
+            out_name = f"stg_{_sanitize_stem(raw_name, 'media', 24)}_{uuid.uuid4().hex[:8]}{ext}"
+            out_path = os.path.join(STAGING_DIR, out_name)
+            remaining = length
+            with open(out_path, "wb") as f:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    remaining -= len(chunk)
+            if remaining > 0:
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+                self._reject_body("上传中断，文件不完整")
+                return
+        info = probe_media_info(out_path)
+        self._json({
+            "stagedFilename": out_name,
+            "mediaUrl": _studio_asset_url("staging", out_name),
+            "duration": round(float(info.get("duration") or 0.0), 3),
+            "width": info.get("width") or 0,
+            "height": info.get("height") or 0,
+            "hasAudio": bool(info.get("has_audio")),
+            "hasVideo": bool(info.get("has_video")),
+        })
+
+    def _handle_extract_from_media(self):
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        sfn = str(data.get("staged_filename") or "").strip()
+        if not _safe_filename(sfn):
+            self._json({"error": "staged_filename 不合法"}, 400)
+            return
+        src = os.path.join(STAGING_DIR, sfn)
+        if not os.path.isfile(src):
+            self._json({"error": "临时源文件不存在或已过期，请重新上传"}, 404)
+            return
+        os.makedirs(ACTOR_DIR, exist_ok=True)
+        stem = _sanitize_stem(sfn.replace("stg_", "", 1), "actor", 20)
+        out = {"imageFilename": "", "imageUrl": "", "audioFilename": "", "audioUrl": "", "audioDuration": 0.0}
+        try:
+            if data.get("extract_frame"):
+                img_name = f"actor_img_{stem}_{uuid.uuid4().hex[:8]}.jpg"
+                res = extract_still_frame(src, os.path.join(ACTOR_DIR, img_name), data.get("frame_sec") or 0.0)
+                out.update({
+                    "imageFilename": img_name,
+                    "imageUrl": _studio_asset_url("actors", img_name),
+                    "frameSec": res["frame_sec"],
+                })
+            if data.get("extract_audio"):
+                aud_name = f"actor_voice_{stem}_{uuid.uuid4().hex[:8]}.wav"
+                res = extract_clean_voice_sample(
+                    src,
+                    os.path.join(ACTOR_DIR, aud_name),
+                    start_sec=data.get("audio_start_sec") or 0.0,
+                    duration_sec=data.get("audio_duration_sec") or 10.0,
+                    denoise=bool(data.get("denoise", True)),
+                )
+                out.update({
+                    "audioFilename": aud_name,
+                    "audioUrl": _studio_asset_url("actors", aud_name),
+                    "audioDuration": res["duration"],
+                })
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": str(e)}, 400)
+            return
+        if not out["imageFilename"] and not out["audioFilename"]:
+            self._json({"error": "请至少选择截取画面或提取原声其中一项"}, 400)
+            return
+        self._json(out)
+
+    def _write_base64_asset(self, raw, prefix, allowed_exts, default_ext):
+        blob, ext_hint = _decode_base64_payload(raw)
+        if not blob:
+            raise ValueError("上传内容为空")
+        if len(blob) > 30 * 1024 * 1024:
+            raise ValueError("单个文件不能超过 30MB")
+        ext = ext_hint if ext_hint in allowed_exts else default_ext
+        fname = f"{prefix}_{uuid.uuid4().hex[:10]}{ext}"
+        os.makedirs(ACTOR_DIR, exist_ok=True)
+        with open(os.path.join(ACTOR_DIR, fname), "wb") as f:
+            f.write(blob)
+        return fname
+
+    def _handle_save_actor(self):
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        st = get_store()
+        aid = str(data.get("id") or "").strip()
+        existing = st.get_actor(aid) if aid else None
+        name = str(data.get("name") if data.get("name") is not None else (existing or {}).get("name") or "").strip()
+        if not name:
+            self._json({"error": "请填写演员名字"}, 400)
+            return
+        img_fn = (existing or {}).get("image_filename") or ""
+        aud_fn = (existing or {}).get("audio_filename") or ""
+        aud_dur = (existing or {}).get("audio_duration") or 0.0
+        try:
+            if data.get("image_base64"):
+                img_fn = self._write_base64_asset(data["image_base64"], "actor_img", (".png", ".jpg", ".webp"), ".png")
+            elif "image_filename" in data:
+                req_img = str(data.get("image_filename") or "").strip()
+                img_fn = _adopt_into_actor_dir(req_img, OUT_DIR) if req_img else ""
+                if req_img and not img_fn:
+                    self._json({"error": f"找不到头像文件：{req_img}"}, 404)
+                    return
+            if data.get("audio_base64"):
+                aud_fn = self._write_base64_asset(data["audio_base64"], "actor_voice", (".wav", ".mp3"), ".wav")
+                aud_dur = 0.0
+            elif "audio_filename" in data:
+                req_aud = str(data.get("audio_filename") or "").strip()
+                new_aud = _adopt_into_actor_dir(req_aud, AUDIO_DIR) if req_aud else ""
+                if req_aud and not new_aud:
+                    self._json({"error": f"找不到原声文件：{req_aud}"}, 404)
+                    return
+                if new_aud != aud_fn:
+                    aud_dur = 0.0
+                aud_fn = new_aud
+        except (ValueError, TypeError) as e:
+            self._json({"error": f"文件解码失败：{e}"}, 400)
+            return
+        if data.get("audio_duration") is not None:
+            try:
+                aud_dur = float(data.get("audio_duration") or 0.0)
+            except (TypeError, ValueError):
+                pass
+        if aud_fn and not aud_dur:
+            aud_dur = round(float(probe_media_info(os.path.join(ACTOR_DIR, aud_fn)).get("duration") or 0.0), 2)
+        actor = st.upsert_actor({
+            "id": aid,
+            "name": name,
+            "persona": data.get("persona") if data.get("persona") is not None else (existing or {}).get("persona", ""),
+            "image_filename": img_fn,
+            "audio_filename": aud_fn,
+            "audio_duration": aud_dur if aud_fn else 0.0,
+            "tags": data.get("tags") if isinstance(data.get("tags"), list) else (existing or {}).get("tags", []),
+        })
+        self._json({"actor": public_actor(actor)})
+
+    def _handle_save_sfx(self):
+        st = get_store()
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        if ctype.startswith("application/json"):
+            data, err = self._read_json_body()
+            if err or not isinstance(data, dict):
+                self._json({"error": err or "参数格式不对"}, 400)
+                return
+            sid = str(data.get("id") or "").strip()
+            existing = st.get_sfx(sid) if sid else None
+            fn = str(data.get("filename") or (existing or {}).get("filename") or "").strip()
+            if not fn or not _safe_filename(fn) or not os.path.isfile(os.path.join(SFX_DIR, fn)):
+                self._json({"error": "找不到音效文件，请先上传 WAV/MP3"}, 404)
+                return
+            merged = dict(existing or {})
+            for k in ("name", "category", "description", "default_volume"):
+                if data.get(k) is not None:
+                    merged[k] = data[k]
+            merged.update({"id": sid, "filename": fn})
+            if not merged.get("duration"):
+                merged["duration"] = round(float(probe_media_info(os.path.join(SFX_DIR, fn)).get("duration") or 0.0), 3)
+            self._json({"sfx": public_sfx(st.upsert_sfx(merged))})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 30 * 1024 * 1024:
+            self._reject_body("音效文件大小不合法（最大 30 MB）")
+            return
+        raw_name = urllib.parse.unquote(self.headers.get("X-Filename") or "sfx.wav")
+        raw_name = os.path.basename(raw_name.strip()) or "sfx.wav"
+        ext = os.path.splitext(raw_name)[1].lower()
+        if ext not in (".wav", ".mp3", ".m4a", ".ogg", ".flac"):
+            self._reject_body(f"不支持的音效格式：{ext or '未知'}")
+            return
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        body = self.rfile.read(length)
+        os.makedirs(SFX_DIR, exist_ok=True)
+        fname = f"sfx_up_{_sanitize_stem(raw_name, 'sfx', 24)}_{uuid.uuid4().hex[:8]}{ext}"
+        fpath = os.path.join(SFX_DIR, fname)
+        with open(fpath, "wb") as f:
+            f.write(body)
+        info = probe_media_info(fpath)
+        if not info.get("has_audio") and shutil.which("ffprobe"):
+            try:
+                os.remove(fpath)
+            except OSError:
+                pass
+            self._json({"error": "文件中没有可用音轨"}, 400)
+            return
+        try:
+            vol = float((qs.get("volume") or ["1.35"])[0])
+        except (TypeError, ValueError):
+            vol = 1.35
+        item = st.upsert_sfx({
+            "name": (qs.get("name") or [""])[0].strip() or _sanitize_stem(raw_name, "新音效", 24),
+            "category": (qs.get("category") or ["prop"])[0].strip() or "prop",
+            "description": (qs.get("description") or [""])[0].strip(),
+            "filename": fname,
+            "duration": round(float(info.get("duration") or 0.0), 3),
+            "default_volume": max(0.05, min(4.0, vol)),
+        })
+        self._json({"sfx": public_sfx(item)})
+
+    def _handle_mix_sfx(self):
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        pid = str(data.get("project_id") or "").strip()
+        sid = str(data.get("sfx_id") or "").strip()
+        if not pid or not sid:
+            self._json({"error": "project_id 与 sfx_id 不能为空"}, 400)
+            return
+        try:
+            res = mix_shot_sfx(
+                pid,
+                sid,
+                shot_uid=str(data.get("shot_uid") or "").strip() or None,
+                shot_index=data.get("shot_index"),
+                mode=data.get("mode") or "auto_avoid_speech",
+                timestamps_ms=data.get("timestamps_ms"),
+                volume=data.get("volume"),
+            )
+        except (LookupError, FileNotFoundError) as e:
+            self._json({"error": str(e)}, 404)
+            return
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": f"混音失败：{e}"}, 500)
+            return
+        self._json(res)
 
     def _handle_upload_binary(self, target_dir, allowed_exts, max_bytes, url_prefix):
         length = int(self.headers.get("Content-Length") or 0)
@@ -1926,22 +2525,29 @@ def main(argv=None):
     ap.add_argument("--workflow", default=None, help="API 格式 workflow 路径")
     ap.add_argument("--out-dir", default=None, help="出图目录")
     ap.add_argument("--db", default=None, help="SQLite 数据库文件路径")
+    ap.add_argument("--outputs-dir", default=None, help="全部输出与资产库根目录（默认 ./outputs，测试可隔离）")
     args = ap.parse_args(argv)
 
     COMFYUI = (os.environ.get("COMFYUI_URL") or "").strip() or args.comfyui
     WORKFLOW_PATH = args.workflow or os.path.join(BASE_DIR, "workflows", "sdxl_image_api.json")
-    OUT_DIR = args.out_dir or os.path.join(BASE_DIR, "outputs", "images")
-    COMPOSED_DIR = os.path.join(BASE_DIR, "outputs", "composed")
-    AUDIO_DIR = os.path.join(BASE_DIR, "outputs", "audio")
-    TTS_DIR = os.path.join(BASE_DIR, "outputs", "tts")
-    DB_PATH = args.db or os.path.join(BASE_DIR, "outputs", "studio.db")
-    os.makedirs(OUT_DIR, exist_ok=True)
-    os.makedirs(COMPOSED_DIR, exist_ok=True)
-    os.makedirs(AUDIO_DIR, exist_ok=True)
-    os.makedirs(TTS_DIR, exist_ok=True)
+    outputs_root = args.outputs_dir or os.path.join(BASE_DIR, "outputs")
+    _configure_output_paths(outputs_root)
+    if args.out_dir:
+        OUT_DIR = args.out_dir
+    DB_PATH = args.db or os.path.join(outputs_root, "studio.db")
+    for d in (OUT_DIR, VIDEO_DIR, COMPOSED_DIR, AUDIO_DIR, TTS_DIR):
+        os.makedirs(d, exist_ok=True)
 
     store = StudioStorage(DB_PATH)
     store.mark_interrupted_on_startup()
+    ensure_asset_dirs(ASSETS_DIR)
+    try:
+        seeded = seed_assets(store, ASSETS_DIR, PRESETS_SFX_DIR, OUT_DIR, AUDIO_DIR)
+        if seeded["sfx"] or seeded["actors"]:
+            print("剧组资产库种子迁移：音效 %d 条，演员 %d 位" % (len(seeded["sfx"]), len(seeded["actors"])))
+    except Exception as e:  # noqa: BLE001
+        print("剧组资产库种子迁移失败（不影响启动）：%s" % e)
+    prune_staging(STAGING_DIR)
 
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=cloud_worker, daemon=True).start()

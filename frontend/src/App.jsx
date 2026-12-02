@@ -22,6 +22,7 @@ import StepTwoProduction from './components/StepTwoProduction';
 import StepThreeCompose from './components/StepThreeCompose';
 import HistoryDrawer from './components/HistoryDrawer';
 import Lightbox from './components/Lightbox';
+import AssetLibraryModal from './components/AssetLibraryModal';
 
 function randomSeed() {
   return Math.floor(Math.random() * 2147483647) + 1;
@@ -147,6 +148,9 @@ export default function App() {
   const [historyProjects, setHistoryProjects] = useState([]);
   const [historyComps, setHistoryComps] = useState([]);
   const [lightboxSrc, setLightboxSrc] = useState('');
+  const [actors, setActors] = useState([]);
+  const [sfxList, setSfxList] = useState([]);
+  const [assetModalOpen, setAssetModalOpen] = useState(false);
 
   const batchTimerRef = useRef(null);
   const composeTimerRef = useRef(null);
@@ -248,6 +252,9 @@ export default function App() {
         useVideo: Boolean(s.videoFilename && (s.useVideo !== false || !s.filename)),
         videoStatus: s.videoFilename ? 'ready' : s.videoStatus === 'error' ? 'error' : 'idle',
         videoError: s.videoError || '',
+        sceneZh: s.sceneZh || '',
+        promptDirty: Boolean(s.promptDirty),
+        ...(s.sfxMix ? { sfxMix: s.sfxMix } : {}),
       })),
     };
     try {
@@ -294,6 +301,21 @@ export default function App() {
       // ignore
     }
   }, []);
+
+  const fetchAssets = useCallback(async () => {
+    try {
+      const [ar, sr] = await Promise.all([fetch('/api/actors'), fetch('/api/sfx')]);
+      const [ad, sd] = await Promise.all([ar.json(), sr.json()]);
+      if (ar.ok) setActors(ad.actors || []);
+      if (sr.ok) setSfxList(sd.sfx || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAssets();
+  }, [fetchAssets]);
 
   const restoreCompositionForProject = useCallback(async (pid) => {
     try {
@@ -365,6 +387,9 @@ export default function App() {
         useVideo: Boolean(s.videoFilename && (s.useVideo !== false || !s.filename)),
         videoStatus: s.videoFilename ? 'ready' : s.videoStatus === 'error' ? 'error' : 'idle',
         videoError: s.videoError || '',
+        sceneZh: typeof s.sceneZh === 'string' ? s.sceneZh : typeof s.scene_zh === 'string' ? s.scene_zh : '',
+        promptDirty: Boolean(s.promptDirty),
+        sfxMix: s.sfxMix && typeof s.sfxMix === 'object' ? s.sfxMix : null,
       };
     });
     setShots(hydrated);
@@ -1907,6 +1932,47 @@ export default function App() {
     }
   };
 
+  const toggleActorInProject = async (actor) => {
+    if (!actor) return;
+    const curRefs = stateRef.current.refImages || [];
+    const mounted = curRefs.some((r) => r.actorId === actor.id);
+    let nextRefs;
+    if (mounted) {
+      nextRefs = curRefs.filter((r) => r.actorId !== actor.id);
+    } else {
+      if (curRefs.length >= 5) {
+        pushToast('当前项目最多挂载 5 位演员', 'info');
+        return;
+      }
+      if (!actor.imageFilename) {
+        pushToast('该演员还没有定妆照，无法挂载', 'error');
+        return;
+      }
+      nextRefs = [
+        ...curRefs,
+        {
+          id: `ref_${actor.id}_${Date.now().toString(36)}`,
+          name: actor.name,
+          filename: actor.imageFilename,
+          audioFilename: actor.hasVoice ? actor.audioFilename : '',
+          audioDuration: actor.hasVoice ? actor.audioDuration || 0 : 0,
+          actorId: actor.id,
+          persona: actor.persona || '',
+        },
+      ];
+    }
+    const anyVoice = nextRefs.some((r) => Boolean(r.audioFilename));
+    const nextDm =
+      !mounted && anyVoice && !manualDialogueRef.current && stateRef.current.dialogueMode === 'narration'
+        ? 'dialogue_en'
+        : stateRef.current.dialogueMode || 'narration';
+    stateRef.current = { ...stateRef.current, refImages: nextRefs, dialogueMode: nextDm };
+    setRefImages(nextRefs);
+    if (nextDm !== dialogueMode) setDialogueMode(nextDm);
+    await saveProjectNow({ ...stateRef.current, refImages: nextRefs, dialogueMode: nextDm });
+    pushToast(mounted ? `已把「${actor.name}」移出本项目` : `已挂载演员「${actor.name}」`, mounted ? 'info' : 'success');
+  };
+
   const handleClearRefVoice = (idOrIdx) => {
     setRefImages((prev) =>
       prev.map((item, idx) =>
@@ -1935,6 +2001,18 @@ export default function App() {
         gpuProgress={gpuProgress}
         onOpenHistory={() => setDrawerOpen(true)}
         historyCount={historyProjects.length + historyComps.length}
+        onOpenAssets={() => setAssetModalOpen(true)}
+      />
+
+      <AssetLibraryModal
+        open={assetModalOpen}
+        onClose={() => setAssetModalOpen(false)}
+        actors={actors}
+        sfxList={sfxList}
+        refImages={refImages}
+        canEditProject={activeView === 'studio' && Boolean(projectId)}
+        onToggleActor={toggleActorInProject}
+        onRefresh={fetchAssets}
       />
 
       {activeView === 'home' ? (
@@ -2083,6 +2161,9 @@ export default function App() {
               onBindRefVoice={handleBindRefVoice}
               onClearRefVoice={handleClearRefVoice}
               bindingVoiceKey={bindingVoiceKey}
+              actors={actors}
+              onToggleActor={toggleActorInProject}
+              onOpenAssetLibrary={() => setAssetModalOpen(true)}
               kontextReady={Boolean(health?.kontext_ready)}
               h3Ref2vReady={Boolean(health?.h3_ref2v_ready)}
             />

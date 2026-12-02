@@ -16,6 +16,7 @@ export default defineConfig({
       '/composed': 'http://127.0.0.1:8899',
       '/tts': 'http://127.0.0.1:8899',
       '/audio': 'http://127.0.0.1:8899',
+      '/studio-assets': 'http://127.0.0.1:8899',
     },
   },
 })
