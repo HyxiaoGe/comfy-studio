@@ -24,30 +24,32 @@ DEFAULT_VOICE_MODEL = "qwen-audio-3.1-tts-flash"
 
 PORTRAIT_SIZE = "1080*1440"
 
-# 定妆照画风预设：lead 放在提示词最前面（权重最高），composition 固定 H3 参考图构图，negative 排除冲突画风
-PORTRAIT_COMPOSITION = "单人半身像，正面微侧，目视前方，表情自然，纯色浅灰色干净背景，人物居中，完整露出头部和肩膀"
+# 定妆照画风预设（参考 photoreal-short-drama-generator 与国风短剧工作流的实测写法）：
+# 画风 lead 放在最前，角色「人物审美 + 服装造型」在中间，构图放最后（放前面会被长描述盖掉）。
+PORTRAIT_COMPOSITION = "画面为单人半身像，正面微侧，目视前方，纯色浅灰背景，人物居中，完整露出头部和肩膀，无文字"
 COMMON_NEGATIVE = "多人，两个人，文字，水印，logo，畸形手指，多余肢体，低清晰度，模糊，构图混乱，背景杂乱"
 STYLE_PRESETS = {
-    "cartoon": {
-        "label": "精致卡通（推荐）",
-        "lead": "一张精致的风格化角色插画，现代 App 品牌形象和高品质头像插画的质感，柔和细腻的渐变上色与轻微的 3D 体积感，"
-                "五官简洁但精致好看、比例协调，眼睛有神有高光，线条干净柔和、没有粗黑描边，皮肤是光滑细腻的柔和色调、没有毛孔纹理，"
-                "干净柔和的光影，整体温和耐看、有高级感，明显是插画角色而不是真人",
-        "negative": "照片，摄影，真人，写实，超写实，皮肤纹理，毛孔，3D扫描，电影剧照，影棚人像，"
-                    "简笔画，剪贴画，粗黑描边，粗糙，丑陋，五官夸张，表情包，儿童画，低幼，扁平矢量图标，" + COMMON_NEGATIVE,
+    "bjd3d": {
+        "label": "3D 精模瓷肌（推荐）",
+        "lead": "高级3D精模角色形象，BJD瓷肌质感：皮肤干净无瑕，带柔和的面部高光，整体精修、梦幻、短剧化；"
+                "眼睛清亮、眼神有情绪，睫毛精细，鼻梁立体，唇部有柔和高光；柔和的轮廓光勾勒发丝和肩线；"
+                "不是写实照片，也不是纯动漫插画",
+        "negative": "照片，真人摄影，粗糙写实皮肤，可见毛孔，蜡像僵硬，塑料感，廉价网游CG，扁平动漫脸，" + COMMON_NEGATIVE,
     },
-    "guoman3d": {
-        "label": "国漫 3D",
-        "lead": "国产3D动画角色形象，CG渲染，精致风格化的五官，柔和的皮肤着色，立体光影，动画电影质感，非真人",
-        "negative": "照片，摄影，真人，写实照片，皮肤毛孔，3D扫描，" + COMMON_NEGATIVE,
+    "anim3d": {
+        "label": "3D 动画电影",
+        "lead": "3D动画电影的角色设定：风格化但比例协调的角色造型，五官略微夸大而好看，柔和的次表面散射皮肤着色，"
+                "柔和的全局光照与轮廓光，圆润干净的形体，温暖治愈的高品质动画电影质感，一眼看出是动画角色",
+        "negative": "照片，真人，写实摄影，皮肤毛孔，粗糙，简笔画，扁平矢量，粗黑描边，" + COMMON_NEGATIVE,
     },
-    "realistic": {
-        "label": "写实",
-        "lead": "写实电影质感人像摄影，均匀柔和的影棚光，真实皮肤纹理，高清细节",
-        "negative": "卡通，动漫，蜡像感，过度磨皮，塑料皮肤，" + COMMON_NEGATIVE,
+    "photoreal": {
+        "label": "仿真人精修",
+        "lead": "高级生活方式仿真人角色形象：理想化但可信的东亚面孔，精修柔滑的皮肤带细微质感，干净的眼神光，空气感柔顺发丝；"
+                "大面积柔光，明亮高调，柔和的阴影过渡，暖中性、低饱和、低对比的干净色调",
+        "negative": "电影胶片颗粒，电影剧照，戏剧化光影，可见毛孔，粗糙写实，纪录片感，浅景深，" + COMMON_NEGATIVE,
     },
 }
-DEFAULT_STYLE = "cartoon"
+DEFAULT_STYLE = "bjd3d"
 
 
 def build_portrait_prompt(appearance, style=DEFAULT_STYLE, edit=False):
@@ -55,9 +57,10 @@ def build_portrait_prompt(appearance, style=DEFAULT_STYLE, edit=False):
     preset = STYLE_PRESETS.get(style) or STYLE_PRESETS[DEFAULT_STYLE]
     text = (appearance or "").strip().rstrip("。")
     if edit:
-        body = f"保持图中角色的脸型、五官、肤色、年龄和画风完全不变，只做以下修改：{text}"
+        # 一次只改一处效果最稳：除了指定修改，其余全部保持
+        body = f"以这张图为基础，保持角色的脸型、五官、肤色、年龄和画风完全不变，只修改：{text}"
     else:
-        body = f"角色设定：{text}"
+        body = text
     return f"{preset['lead']}。{body}。{PORTRAIT_COMPOSITION}", preset["negative"]
 
 

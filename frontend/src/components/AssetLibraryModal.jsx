@@ -144,7 +144,7 @@ function ActorForm({
   genres = [],
   roleTypes = [],
   artStyles = [],
-  defaultArtStyle = 'cartoon',
+  defaultArtStyle = 'bjd3d',
 }) {
   const { pushToast } = useToast();
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
@@ -938,7 +938,7 @@ export default function AssetLibraryModal({
                   genres={meta.genres || []}
                   roleTypes={meta.roleTypes || []}
                   artStyles={meta.artStyles || []}
-                  defaultArtStyle={meta.defaultArtStyle || 'cartoon'}
+                  defaultArtStyle={meta.defaultArtStyle || 'bjd3d'}
                   onCancel={() => setFormInit(null)}
                   onSaved={() => {
                     setFormInit(null);

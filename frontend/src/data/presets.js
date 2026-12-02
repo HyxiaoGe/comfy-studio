@@ -55,6 +55,12 @@ export const HOME_STYLE_OPTIONS = [
 
 export const STYLE_CHIPS = [
   {
+    id: 'bjd_drama',
+    label: '3D 精模瓷肌 · 短剧',
+    prefix:
+      'High-end 3D rendered short-drama character animation, porcelain BJD-like flawless skin with soft facial highlights, clear expressive eyes, polished dreamy finish, soft rim light on hair and shoulders, warm neutral low-saturation colors with soft contrast, not a photograph, no text, no watermark',
+  },
+  {
     id: 'flat_cat',
     label: '扁平绘本 · 橘猫',
     prefix:
