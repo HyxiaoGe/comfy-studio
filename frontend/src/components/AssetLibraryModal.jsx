@@ -1123,6 +1123,7 @@ export default function AssetLibraryModal({
   const [meta, setMeta] = useState({ templates: [], genres: [], roleTypes: [], aiAvailable: false });
   const [genreFilter, setGenreFilter] = useState('全部');
   const [draft, setDraft] = useState(null);
+  const backdropDownRef = useRef(false);
 
   useEffect(() => {
     if (open && !formInit) setDraft(loadDraft());
@@ -1167,7 +1168,17 @@ export default function AssetLibraryModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto">
+    <div
+      className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-start justify-center p-4 overflow-y-auto"
+      onMouseDown={(e) => {
+        // 只有按下和松开都落在遮罩本身时才关闭，避免在输入框里拖选文字拖到外面时误关
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onMouseUp={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose?.();
+        backdropDownRef.current = false;
+      }}
+    >
       <div className="w-full max-w-4xl mt-8 rounded-2xl border border-slate-800 bg-[#0d1320] shadow-2xl shadow-black/60">
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-800">
           <div className="flex items-center gap-2">
