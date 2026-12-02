@@ -247,6 +247,156 @@ class P1AssetLibrary(unittest.TestCase):
         self.assertEqual(shot["videoVer"], 3)
 
 
+# ==================== Phase 2 ====================
+
+class _FakeProc:
+    def __init__(self, cmd):
+        self.cmd = cmd
+        self.alive = True
+        self.stderr = None
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def terminate(self):
+        self.alive = False
+
+    def kill(self):
+        self.alive = False
+
+    def wait(self, timeout=None):  # noqa: ARG002
+        return 0
+
+
+class _Recorder:
+    def __init__(self):
+        self.runs = []
+        self.popens = []
+        self.http_calls = []
+        self.settings = {}
+        self.pro_status = "shutdown"
+
+    def getter(self, k, d=None):
+        return self.settings.get(k, d)
+
+    def setter(self, k, v):
+        self.settings[k] = v
+
+    def runner(self, cmd, timeout=60):  # noqa: ARG002
+        self.runs.append(cmd)
+        return 0, "", ""
+
+    def popen(self, cmd):
+        p = _FakeProc(cmd)
+        self.popens.append(p)
+        return p
+
+    def http(self, method, url, headers=None, body=None, timeout=20):  # noqa: ARG002
+        self.http_calls.append((url.rsplit("/", 1)[-1], headers, body))
+        action = url.rsplit("/", 1)[-1]
+        if action == "power_on":
+            self.pro_status = "running"
+            return {"code": "Success", "data": None}
+        if action == "power_off":
+            self.pro_status = "shutdown"
+            return {"code": "Success"}
+        if action == "list":
+            return {"code": "Success", "data": {"list": [{
+                "uuid": "pro-abc123", "status": self.pro_status,
+                "ssh_command": "ssh -p 41234 root@connect.westb.seetacloud.com",
+            }]}}
+        raise AssertionError(url)
+
+
+class P2GpuManager(unittest.TestCase):
+    def _mgr(self, rec, **kw):
+        from core.gpu_manager import GpuManager
+        return GpuManager(
+            settings_getter=rec.getter, settings_setter=rec.setter, activity_probe=lambda: False,
+            http=rec.http, runner=rec.runner, popen=rec.popen, health_check=lambda url: True,
+            tick_sec=0.2, env={}, boot_poll_sec=0.05, tunnel_wait_sec=2, power_on_wait_sec=3, **kw,
+        )
+
+    def test_01_parse_ssh(self):
+        from core.gpu_manager import parse_ssh_command
+        self.assertEqual(parse_ssh_command("ssh -p 28670 root@connect.nmb1.seetacloud.com"),
+                         {"host": "connect.nmb1.seetacloud.com", "port": 28670, "user": "root"})
+        self.assertEqual(parse_ssh_command("  ssh -o X=1 -p 22 ubuntu@10.0.0.8")["user"], "ubuntu")
+        self.assertIsNone(parse_ssh_command("hello world"))
+
+    def test_02_manual_ssh_watchdog_idle_shutdown(self):
+        rec = _Recorder()
+        rec.settings.update({"idle_timeout_sec": "2", "local_comfyui_url": "http://192.168.1.250:8188"})
+        changed = []
+        mgr = self._mgr(rec, on_endpoint_changed=lambda u: changed.append(u))
+        mgr.update_config({"ssh_command": "ssh -p 28670 root@connect.nmb1.seetacloud.com"})
+        self.assertEqual(rec.settings["autodl_ssh_port"], "28670")
+        self.assertEqual(mgr.autodl_mode(), "manual_ssh")
+        self.assertTrue(mgr.ensure_autodl_online(timeout=5))
+        self.assertEqual(mgr.get_comfyui_url(), "http://127.0.0.1:18188")
+        self.assertEqual(mgr.status()["activeTarget"], "autodl")
+        tunnel = rec.popens[-1]
+        self.assertIn("-N", tunnel.cmd)
+        self.assertIn("127.0.0.1:18188:127.0.0.1:8188", tunnel.cmd)
+        self.assertTrue(any("/opt/comfy_h3/ensure_comfy.sh" in c for c in rec.runs[0]))
+        mgr.start_watchdog()
+        deadline = time.time() + 4
+        while time.time() < deadline and mgr.power_state != "off":
+            time.sleep(0.1)
+        mgr.stop_watchdog()
+        self.assertEqual(mgr.power_state, "off")
+        self.assertEqual(mgr.active_target, "local")
+        self.assertEqual(mgr.get_comfyui_url(), "http://192.168.1.250:8188")
+        self.assertTrue(any(any("shutdown -h now" in part for part in c) for c in rec.runs))
+        self.assertFalse(tunnel.alive)
+        self.assertIn("闲置满", mgr.last_event["text"])
+        self.assertIn("http://192.168.1.250:8188", changed)
+
+    def test_03_pro_api_flow_and_masking(self):
+        rec = _Recorder()
+        rec.settings.update({"autodl_mode": "pro_api", "autodl_api_token": "tok_secret_9xyz",
+                             "autodl_pro_instance_uuid": "pro-abc123"})
+        mgr = self._mgr(rec)
+        self.assertEqual(mgr.config_view()["autodlApiToken"], "****9xyz")
+        mgr.update_config({"autodl_api_token": "****9xyz"})  # 回传脱敏值不覆盖
+        self.assertEqual(rec.settings["autodl_api_token"], "tok_secret_9xyz")
+        self.assertTrue(mgr.ensure_autodl_online(timeout=5))
+        actions = [c[0] for c in rec.http_calls]
+        self.assertEqual(actions[0], "power_on")
+        self.assertIn("list", actions)
+        self.assertEqual(rec.http_calls[0][1]["Authorization"], "tok_secret_9xyz")
+        self.assertEqual(rec.http_calls[0][2], {"instance_uuid": "pro-abc123", "payload": "gpu"})
+        self.assertIn("-p", rec.popens[-1].cmd)
+        self.assertIn("41234", rec.popens[-1].cmd)
+        mgr.extend_idle(900)
+        self.assertGreater(mgr.idle_remaining_sec(), 900)
+        mgr.shutdown_cloud()
+        self.assertEqual(rec.http_calls[-1][0], "power_off")
+        self.assertEqual(mgr.power_state, "off")
+        minutes, rmb = mgr.estimate(6, "autodl", True)
+        self.assertEqual(minutes, 16)
+        self.assertAlmostEqual(rmb, 0.65, delta=0.02)
+
+    def test_04_http_gpu_api(self):
+        code, st = http("GET", "/api/gpu/status")
+        self.assertEqual(code, 200, st)
+        self.assertEqual(st["activeTarget"], "local")
+        self.assertEqual(st["powerState"], "off")
+        self.assertEqual(st["idleTimeoutSec"], 900)
+        code, st = http("POST", "/api/gpu/config", body={
+            "ssh_command": "ssh -p 28670 root@connect.nmb1.seetacloud.com", "autodl_api_token": "abcdefgh1234",
+        })
+        self.assertEqual(code, 200, st)
+        self.assertEqual(st["sshCommandHint"], "ssh -p 28670 root@connect.nmb1.seetacloud.com")
+        self.assertEqual(st["config"]["autodlApiToken"], "****1234")
+        self.assertNotIn("abcdefgh1234", json.dumps(st))
+        code, h = http("GET", "/api/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(h["gpu"]["activeTarget"], "local")
+        code, bad = http("POST", "/api/gpu/config", body={"ssh_command": "nonsense"})
+        self.assertEqual(code, 400)
+
+
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     suite = unittest.TestSuite()
     for case in TEST_CASES:
@@ -254,7 +404,7 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     return suite
 
 
-TEST_CASES = [P1AssetLibrary]
+TEST_CASES = [P1AssetLibrary, P2GpuManager]
 
 
 if __name__ == "__main__":

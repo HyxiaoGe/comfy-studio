@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Drama, FolderClock, Home, Layers, Pencil } from 'lucide-react';
+import GpuControlPopover from './GpuControlPopover';
 
 export default function TopBar({
   activeView,
@@ -14,41 +15,9 @@ export default function TopBar({
   onOpenHistory,
   historyCount,
   onOpenAssets,
+  onRefreshHealth,
 }) {
   const [editingTitle, setEditingTitle] = useState(false);
-
-  const allGood = Boolean(health?.workflow_loaded && health?.comfyui === 'ok' && health?.ffmpeg);
-  const busy = Boolean(gpuProgress?.busy);
-
-  const dotCls = busy
-    ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)] animate-pulse'
-    : allGood
-    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
-    : 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.65)]';
-
-  const pct =
-    gpuProgress?.total > 0 ? Math.min(100, Math.round((gpuProgress.done / gpuProgress.total) * 100)) : 0;
-
-  const statusText = busy
-    ? `${gpuProgress?.text || '生成中'} · ${pct}%`
-    : !health
-    ? '检测服务中…'
-    : health.comfyui === 'ok'
-    ? health.queued
-      ? `ComfyUI 在线 · 排队 ${health.queued}`
-      : 'ComfyUI 在线 · 空闲'
-    : 'ComfyUI 离线';
-
-  const tooltip = health
-    ? [
-        `SDXL 生图: ${health.workflow_loaded ? '就绪' : '缺失'}`,
-        `MiniMax H3: ${health.video_workflow_loaded ? '就绪' : '缺失'}`,
-        `ComfyUI: ${health.comfyui === 'ok' ? '在线' : '离线'}`,
-        `FFmpeg: ${health.ffmpeg ? (health.nvenc ? 'NVENC' : 'x264') : '缺失'}`,
-        `DeepSeek: ${health.llm_configured ? '已配置' : '未配置'}`,
-        `TTS: ${health.tts_configured ? health.tts_provider : '未配置'}`,
-      ].join(' | ')
-    : '';
 
   const saveIndicator =
     saveState === 'saving'
@@ -129,19 +98,7 @@ export default function TopBar({
             </button>
           ) : null}
 
-          <div
-            title={tooltip}
-            className="relative overflow-hidden inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-[#111827] px-3 py-1.5 text-xs text-slate-300"
-          >
-            <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
-            <span className="whitespace-nowrap">{statusText}</span>
-            {busy ? (
-              <div
-                className="absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-blue-500 to-cyan-400 transition-all duration-300"
-                style={{ width: `${pct}%` }}
-              />
-            ) : null}
-          </div>
+          <GpuControlPopover health={health} gpuProgress={gpuProgress} onRefreshHealth={onRefreshHealth} />
 
           {onOpenAssets ? (
             <button

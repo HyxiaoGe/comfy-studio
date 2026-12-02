@@ -2002,6 +2002,7 @@ export default function App() {
         onOpenHistory={() => setDrawerOpen(true)}
         historyCount={historyProjects.length + historyComps.length}
         onOpenAssets={() => setAssetModalOpen(true)}
+        onRefreshHealth={refreshHealth}
       />
 
       <AssetLibraryModal

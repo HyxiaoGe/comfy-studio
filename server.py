@@ -68,6 +68,7 @@ from core.ffmpeg_composer import (  # noqa: E402
     probe_media_info,
     render_subtitled_video_preview,
 )
+from core.gpu_manager import GpuManager  # noqa: E402
 from core.image_runner import (  # noqa: E402
     DEFAULT_SEED,
     DEFAULT_TIMEOUT,
@@ -98,7 +99,8 @@ from core.video_runner import (  # noqa: E402
 
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-COMFYUI = DEFAULT_SERVER
+COMFYUI = DEFAULT_SERVER  # 仅作为 local_comfyui_url 的最低优先级回退；运行时一律走 current_comfy_url()
+gpu_mgr = None
 WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "sdxl_image_api.json")
 KONTEXT_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "flux_kontext_api.json")
 VIDEO_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "minimax_h3_video.json")
@@ -145,20 +147,57 @@ compose_queue = queue.Queue()
 store = None
 store_lock = threading.Lock()
 
-_caps_cache = {"ts": 0.0, "data": None}
+_caps_cache = {"ts": 0.0, "data": None, "url": ""}
 _caps_lock = threading.Lock()
 
 
-def _get_comfy_caps(force=False):
+def current_comfy_url():
+    """当前活跃 ComfyUI 端点（本地 3060 或 AutoDL 隧道），进程内热切零重启。"""
+    if gpu_mgr is not None:
+        return gpu_mgr.get_comfyui_url()
+    return COMFYUI
+
+
+def _invalidate_comfy_caps(_new_url=None):
+    with _caps_lock:
+        _caps_cache["ts"] = 0.0
+        _caps_cache["data"] = None
+        _caps_cache["url"] = ""
+
+
+def _get_comfy_caps(force=False, url=None):
+    target = (url or current_comfy_url()).rstrip("/")
     now = time.time()
     with _caps_lock:
-        if not force and _caps_cache["data"] is not None and (now - _caps_cache["ts"]) < 15.0:
+        if (
+            not force
+            and _caps_cache["data"] is not None
+            and _caps_cache.get("url") == target
+            and (now - _caps_cache["ts"]) < 15.0
+        ):
             return _caps_cache["data"]
-    caps = probe_comfy_capabilities(COMFYUI)
+    caps = probe_comfy_capabilities(target)
     with _caps_lock:
         _caps_cache["ts"] = time.time()
         _caps_cache["data"] = caps
+        _caps_cache["url"] = target
     return caps
+
+
+def _cached_caps_for_current():
+    with _caps_lock:
+        if _caps_cache.get("data") is not None and _caps_cache.get("url") == current_comfy_url().rstrip("/"):
+            return dict(_caps_cache["data"])
+    return {}
+
+
+def _has_active_gpu_jobs():
+    """看门狗活跃探针：存在排队/运行中的本地或隧道 ComfyUI 任务（百炼云端任务不算）。"""
+    with jobs_lock:
+        for j in jobs.values():
+            if j.get("status") in ("queued", "running") and j.get("provider") != "bailian":
+                return True
+    return False
 
 
 def _resolve_h3_megapixels(override_mp=None, caps=None):
@@ -830,6 +869,10 @@ def run_job(job_id):
         job = jobs[job_id]
         job["status"] = "running"
     st.update_job(job_id, status="running")
+    # 单个任务全程固定使用开跑时的端点，避免中途热切流导致任务跑一半换服务器
+    comfy = current_comfy_url()
+    if gpu_mgr is not None:
+        gpu_mgr.touch_activity()
 
     if job.get("mode") == "bgm":
         with jobs_lock:
@@ -846,10 +889,10 @@ def run_job(job_id):
             bpm=job.get("bpm") or 96,
             filename_prefix=f"audio/{fid}",
         )
-        prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
-        entry = wait_history(COMFYUI, prompt_id, DEFAULT_TIMEOUT)
+        prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
+        entry = wait_history(comfy, prompt_id, DEFAULT_TIMEOUT)
         saved = download_outputs(
-            COMFYUI, entry, AUDIO_DIR, fid, media_keys=("audio",), overwrite=True
+            comfy, entry, AUDIO_DIR, fid, media_keys=("audio",), overwrite=True
         )
         with jobs_lock:
             for p in saved:
@@ -889,7 +932,7 @@ def run_job(job_id):
         uploaded_ref_cache = {}
         uploaded_audio_cache = {}
         r2v_models = {}
-        caps = _get_comfy_caps(force=is_local_r2v) if not is_cloud else {}
+        caps = _get_comfy_caps(force=is_local_r2v, url=comfy) if not is_cloud else {}
         eff_megapixels = _resolve_h3_megapixels(job.get("megapixels"), caps)
         eff_use_turbo_lora = _resolve_h3_use_turbo_lora(job.get("use_turbo_lora"))
         if is_local_r2v:
@@ -902,13 +945,13 @@ def run_job(job_id):
                 )
             r2v_models = caps.get("h3_ref2v_models") or {}
             for rp in ref_paths[:5]:
-                up_name = upload_image(COMFYUI, rp)
+                up_name = upload_image(comfy, rp)
                 uploaded_r2v_refs.append(up_name)
                 uploaded_ref_cache[os.path.basename(rp)] = up_name
             for afn in (job.get("ref_audio_filenames") or [])[:5]:
                 ap = resolve_ref_audio_path(afn)
                 if ap:
-                    uploaded_audio_cache[afn] = upload_image(COMFYUI, ap)
+                    uploaded_audio_cache[afn] = upload_image(comfy, ap)
             template = load_json(REF2V_WORKFLOW_PATH)
         elif is_cloud:
             template = None
@@ -976,10 +1019,10 @@ def run_job(job_id):
                     audio_vae_name=r2v_models.get("audio_vae"),
                     use_turbo_lora=eff_use_turbo_lora,
                 )
-                prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
-                entry = wait_history(COMFYUI, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
+                prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
+                entry = wait_history(comfy, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
                 saved = download_outputs(
-                    COMFYUI,
+                    comfy,
                     entry,
                     VIDEO_DIR,
                     clip_id,
@@ -988,7 +1031,7 @@ def run_job(job_id):
                 )
                 gen_mode = "r2v"
             else:
-                first_frame_name = upload_image(COMFYUI, ff_local) if ff_local else None
+                first_frame_name = upload_image(comfy, ff_local) if ff_local else None
                 wf = build_video_workflow(
                     template,
                     prompt=vshot.get("prompt") or "",
@@ -1001,10 +1044,10 @@ def run_job(job_id):
                     megapixels=eff_megapixels,
                     use_turbo_lora=eff_use_turbo_lora,
                 )
-                prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
-                entry = wait_history(COMFYUI, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
+                prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
+                entry = wait_history(comfy, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
                 saved = download_outputs(
-                    COMFYUI,
+                    comfy,
                     entry,
                     VIDEO_DIR,
                     clip_id,
@@ -1081,7 +1124,7 @@ def run_job(job_id):
     )
     uploaded_ref_names = []
     uploaded_ref_labels = []
-    caps_snapshot = _get_comfy_caps(force=use_kontext)
+    caps_snapshot = _get_comfy_caps(force=use_kontext, url=comfy)
     if use_kontext:
         if not caps_snapshot.get("kontext_ready"):
             raise RuntimeError(
@@ -1090,7 +1133,7 @@ def run_job(job_id):
         for idx, r in enumerate(job.get("ref_images") or []):
             r_path = resolve_ref_image_path(r["filename"])
             if r_path:
-                uploaded_ref_names.append(upload_image(COMFYUI, r_path))
+                uploaded_ref_names.append(upload_image(comfy, r_path))
                 uploaded_ref_labels.append(str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}")
         if not uploaded_ref_names:
             use_kontext = False
@@ -1141,10 +1184,10 @@ def run_job(job_id):
                 height=job["height"],
                 ckpt_name=preferred_ckpt,
             )
-        prompt_id = queue_prompt(COMFYUI, wf, CLIENT_ID)
-        entry = wait_history(COMFYUI, prompt_id, DEFAULT_TIMEOUT)
+        prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
+        entry = wait_history(comfy, prompt_id, DEFAULT_TIMEOUT)
         saved = download_outputs(
-            COMFYUI, entry, OUT_DIR, image_id, media_keys=("images",), overwrite=True
+            comfy, entry, OUT_DIR, image_id, media_keys=("images",), overwrite=True
         )
         with jobs_lock:
             latest_item = None
@@ -1247,6 +1290,8 @@ def worker():
                     job["error"] = str(e)
             get_store().update_job(job_id, status="failed", error=str(e))
         finally:
+            if gpu_mgr is not None:
+                gpu_mgr.touch_activity()
             job_queue.task_done()
 
 
@@ -1301,8 +1346,9 @@ def health():
                 break
     tts_cfg = get_tts_config()
     cloud_cfg = get_cloud_video_config()
-    comfy_ok = check_comfyui_health(COMFYUI)
-    caps = _get_comfy_caps() if comfy_ok else {
+    comfy_url = current_comfy_url()
+    comfy_ok = check_comfyui_health(comfy_url)
+    caps = _get_comfy_caps(url=comfy_url) if comfy_ok else {
         "kontext_ready": False,
         "kontext_models": {"unet": "", "clip_l": "", "t5": "", "vae": "", "turbo_lora": ""},
         "h3_ref2v_ready": False,
@@ -1328,7 +1374,7 @@ def health():
         "cloud_video_provider": cloud_cfg["provider"],
         "cloud_video_models": cloud_cfg["models"],
         "comfyui": "ok" if comfy_ok else "unreachable",
-        "comfyui_url": COMFYUI,
+        "comfyui_url": comfy_url,
         "gpu_name": caps.get("gpu_name", ""),
         "vram_gb": caps.get("vram_gb", 0.0),
         "h3_megapixels": _resolve_h3_megapixels(None, caps),
@@ -1346,7 +1392,19 @@ def health():
         "queued": job_queue.qsize(),
         "jobs": len(jobs),
         "active_job": active_job,
+        "gpu": gpu_status_payload(caps),
     }
+
+
+def gpu_status_payload(caps=None):
+    if gpu_mgr is None:
+        return None
+    c = caps if isinstance(caps, dict) else {}
+    return gpu_mgr.status(caps={
+        "gpu_name": c.get("gpu_name", ""),
+        "vram_gb": c.get("vram_gb", 0.0),
+        "h3_megapixels": _resolve_h3_megapixels(None, c) if c else None,
+    })
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1538,6 +1596,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_studio_asset(path[len("/studio-assets/"):])
         elif path == "/api/actors":
             self._json({"actors": [public_actor(a) for a in get_store().list_actors()]})
+        elif path == "/api/gpu/status":
+            self._json(gpu_status_payload(_cached_caps_for_current()) or {"error": "算力管理器未初始化"})
         elif path == "/api/sfx":
             self._json({"sfx": [public_sfx(s) for s in get_store().list_sfx()]})
         elif path.startswith("/api/subtitled-video/"):
@@ -1637,6 +1697,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_save_sfx()
         elif path == "/api/shots/mix-sfx":
             self._handle_mix_sfx()
+        elif path.startswith("/api/gpu/"):
+            self._handle_gpu_post(path[len("/api/gpu/"):])
         else:
             self._json({"error": "没有这个地址"}, 404)
 
@@ -1983,6 +2045,36 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": f"混音失败：{e}"}, 500)
             return
         self._json(res)
+
+    # -------------------- Phase 2：算力管理 --------------------
+
+    def _handle_gpu_post(self, action):
+        if gpu_mgr is None:
+            self._json({"error": "算力管理器未初始化"}, 503)
+            return
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        try:
+            if action == "config":
+                gpu_mgr.update_config(data)
+                self._json(gpu_status_payload(_cached_caps_for_current()))
+            elif action == "switch":
+                st = gpu_mgr.switch(data.get("target"), ssh_command=data.get("ssh_command") or None)
+                self._json(gpu_status_payload(_cached_caps_for_current()) or st, 202 if st["powerState"] == "booting" else 200)
+            elif action == "extend-idle":
+                gpu_mgr.extend_idle(data.get("add_seconds") or 900)
+                self._json(gpu_status_payload(_cached_caps_for_current()))
+            elif action == "shutdown":
+                gpu_mgr.shutdown_cloud(reason="manual")
+                self._json(gpu_status_payload(_cached_caps_for_current()))
+            else:
+                self._json({"error": "没有这个地址"}, 404)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": f"算力操作失败：{e}"}, 500)
 
     def _handle_upload_binary(self, target_dir, allowed_exts, max_bytes, url_prefix):
         length = int(self.headers.get("Content-Length") or 0)
@@ -2517,18 +2609,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(argv=None):
-    global COMFYUI, WORKFLOW_PATH, OUT_DIR, COMPOSED_DIR, AUDIO_DIR, TTS_DIR, DB_PATH, store  # noqa: PLW0603
+    global COMFYUI, WORKFLOW_PATH, OUT_DIR, COMPOSED_DIR, AUDIO_DIR, TTS_DIR, DB_PATH, store, gpu_mgr  # noqa: PLW0603
     ap = argparse.ArgumentParser(description="Comfy Studio 本地生图工作台")
     ap.add_argument("--host", default="0.0.0.0", help="监听地址（默认 0.0.0.0）")
     ap.add_argument("--port", type=int, default=8899, help="端口（默认 8899）")
-    ap.add_argument("--comfyui", default=DEFAULT_SERVER, help="ComfyUI 地址")
+    ap.add_argument("--comfyui", default=None, help="本地 ComfyUI 地址（最低优先级回退，优先读 UI 配置 / LOCAL_COMFYUI_URL）")
     ap.add_argument("--workflow", default=None, help="API 格式 workflow 路径")
     ap.add_argument("--out-dir", default=None, help="出图目录")
     ap.add_argument("--db", default=None, help="SQLite 数据库文件路径")
     ap.add_argument("--outputs-dir", default=None, help="全部输出与资产库根目录（默认 ./outputs，测试可隔离）")
     args = ap.parse_args(argv)
 
-    COMFYUI = (os.environ.get("COMFYUI_URL") or "").strip() or args.comfyui
+    COMFYUI = (os.environ.get("COMFYUI_URL") or "").strip() or args.comfyui or DEFAULT_SERVER
+    explicit_local = (os.environ.get("COMFYUI_URL") or "").strip() or (args.comfyui or "")
     WORKFLOW_PATH = args.workflow or os.path.join(BASE_DIR, "workflows", "sdxl_image_api.json")
     outputs_root = args.outputs_dir or os.path.join(BASE_DIR, "outputs")
     _configure_output_paths(outputs_root)
@@ -2549,12 +2642,22 @@ def main(argv=None):
         print("剧组资产库种子迁移失败（不影响启动）：%s" % e)
     prune_staging(STAGING_DIR)
 
+    gpu_mgr = GpuManager(
+        settings_getter=lambda k, d=None: get_store().get_setting(k, d),
+        settings_setter=lambda k, v: get_store().set_setting(k, v),
+        activity_probe=_has_active_gpu_jobs,
+        on_endpoint_changed=_invalidate_comfy_caps,
+        fallback_local_url=explicit_local,
+        tick_sec=float(os.environ.get("GPU_WATCHDOG_TICK_SEC") or 15.0),
+    )
+    gpu_mgr.start_watchdog()
+
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=cloud_worker, daemon=True).start()
     threading.Thread(target=compose_worker, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print("Comfy Studio 工作台运行在 http://%s:%d" % (args.host, args.port))
-    print("本机访问：http://127.0.0.1:%d | ComfyUI：%s" % (args.port, COMFYUI))
+    print("本机访问：http://127.0.0.1:%d | ComfyUI：%s" % (args.port, current_comfy_url()))
     print("存储数据库：%s" % DB_PATH)
     try:
         server.serve_forever()
