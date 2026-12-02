@@ -165,6 +165,8 @@ function ActorForm({
   roleTypes = [],
   artStyles = [],
   defaultArtStyle = 'bjd3d',
+  templates = [],
+  usedTemplates = new Set(),
 }) {
   const { pushToast } = useToast();
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
@@ -406,13 +408,56 @@ function ActorForm({
     }
   };
 
+  const currentTemplate = templates.find((t) => t.id === form.templateId) || null;
+  const isDirty = () => {
+    if (form.imageFilename || form.audioFilename || form.imageBase64) return true;
+    if (currentTemplate) {
+      return (
+        form.appearance !== currentTemplate.appearance ||
+        form.persona !== currentTemplate.persona ||
+        form.name !== currentTemplate.default_name
+      );
+    }
+    return Boolean(form.name || form.appearance || form.persona || form.voicePrompt);
+  };
+
+  const switchTemplate = (t) => {
+    if ((t?.id || '') === (form.templateId || '')) return;
+    if (isDirty() && !window.confirm('换成另一个模板会替换当前填写的内容。已经生成的图和音色 7 天内仍能在「最近生成」里找回，确定切换吗？'))
+      return;
+    setForm(t ? { ...formFromTemplate(t), artStyle: form.artStyle } : { ...EMPTY_FORM, artStyle: form.artStyle });
+    setCandidates([]);
+    setEditPrompt('');
+  };
+
+  const handleBack = () => {
+    if (
+      (form.imageFilename || form.audioFilename) &&
+      !window.confirm('放弃这个未保存的演员？（生成过的候选图和音色 7 天内仍可在「最近生成」里找回）')
+    )
+      return;
+    clearDraft();
+    onCancel?.();
+  };
+
   const inputCls =
     'w-full rounded-lg border border-slate-700/80 bg-[#090d14] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500';
+
+  const templateGenres = genres.filter((g) => templates.some((t) => t.genre === g));
 
   return (
     <div className="rounded-xl border border-blue-500/30 bg-[#0c121e] p-3 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-slate-100">{form.id ? '编辑演员' : '新建演员'}</span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
+          >
+            ← 返回演员库
+          </button>
+          <span className="text-xs font-semibold text-slate-100">{form.id ? `编辑：${form.name || '演员'}` : '新建演员'}</span>
+        </div>
         <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-0.5">
           {[
             ...(aiAvailable ? [{ v: 'ai', label: 'AI 生成（推荐）', Icon: Wand2 }] : []),
@@ -433,6 +478,56 @@ function ActorForm({
           ))}
         </div>
       </div>
+
+      {!form.id && templates.length ? (
+        <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#090d14] p-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-[10.5px] text-slate-500 w-9 shrink-0">模板</span>
+            <button
+              type="button"
+              onClick={() => switchTemplate(null)}
+              className={`rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer ${
+                !form.templateId
+                  ? 'border-blue-400/60 bg-blue-500/20 text-blue-100'
+                  : 'border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              空白
+            </button>
+          </div>
+          {templateGenres.map((g) => (
+            <div key={g} className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10.5px] text-slate-500 w-9 shrink-0">{g}</span>
+              {templates
+                .filter((t) => t.genre === g)
+                .map((t) => {
+                  const active = form.templateId === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      title={`${t.role_type} · ${t.persona}`}
+                      onClick={() => switchTemplate(t)}
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] border cursor-pointer ${
+                        active
+                          ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
+                          : 'border-slate-700 text-slate-300 hover:border-amber-400/40'
+                      }`}
+                    >
+                      {t.label}
+                      {usedTemplates.has(t.id) ? <span className="ml-1 text-emerald-400">✓</span> : null}
+                    </button>
+                  );
+                })}
+            </div>
+          ))}
+          {currentTemplate ? (
+            <p className="text-[10.5px] text-slate-500 leading-relaxed">
+              {currentTemplate.role_type} · {currentTemplate.persona}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {source === 'ai' ? (
         <div className="space-y-3">
@@ -878,15 +973,7 @@ function ActorForm({
       <div className="flex items-center justify-end gap-2">
         <button
           type="button"
-          onClick={() => {
-            if (
-              (form.imageFilename || form.audioFilename) &&
-              !window.confirm('放弃这个未保存的演员？（生成过的候选图 7 天内仍可在「最近生成」里找回）')
-            )
-              return;
-            clearDraft();
-            onCancel?.();
-          }}
+          onClick={handleBack}
           className="rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 px-3 py-1.5 text-xs text-slate-300 cursor-pointer"
         >
           取消
@@ -1028,7 +1115,6 @@ export default function AssetLibraryModal({
   const [formInit, setFormInit] = useState(null);
   const [meta, setMeta] = useState({ templates: [], genres: [], roleTypes: [], aiAvailable: false });
   const [genreFilter, setGenreFilter] = useState('全部');
-  const [showTemplates, setShowTemplates] = useState(false);
   const [draft, setDraft] = useState(null);
 
   useEffect(() => {
@@ -1116,8 +1202,10 @@ export default function AssetLibraryModal({
             <>
               {formInit ? (
                 <ActorForm
-                  key={formInit.id || formInit.templateId || 'new'}
+                  key={formInit.id || formInit._k || 'new'}
                   initial={formInit}
+                  templates={meta.templates || []}
+                  usedTemplates={usedTemplates}
                   aiAvailable={meta.aiAvailable}
                   genres={meta.genres || []}
                   roleTypes={meta.roleTypes || []}
@@ -1140,7 +1228,7 @@ export default function AssetLibraryModal({
                       </span>
                       <button
                         type="button"
-                        onClick={() => setFormInit(draft)}
+                        onClick={() => setFormInit({ ...draft, _k: Date.now() })}
                         className="rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
                       >
                         继续编辑
@@ -1160,65 +1248,22 @@ export default function AssetLibraryModal({
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => setShowTemplates((v) => !v)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-100 cursor-pointer"
-                    >
-                      <Wand2 className="w-3.5 h-3.5" />
-                      <span>从短剧角色模板创建（{meta.templates.length}）</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormInit({ ...EMPTY_FORM })}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-3 py-1.5 text-xs font-semibold text-blue-100 cursor-pointer"
+                      onClick={() => setFormInit({ ...EMPTY_FORM, _k: Date.now() })}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>空白新建</span>
+                      <span>新建演员</span>
                     </button>
+                    <span className="text-[11px] text-slate-500">可以从 {meta.templates.length} 个短剧角色模板开始，也可以空白新建</span>
                     {!meta.aiAvailable ? (
                       <span className="text-[11px] text-amber-300">未配置 DASHSCOPE_API_KEY，AI 生成不可用</span>
                     ) : null}
                   </div>
-                  {showTemplates ? (
-                    <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0c121e] p-3">
-                      {(meta.genres || [])
-                        .filter((g) => meta.templates.some((t) => t.genre === g))
-                        .map((g) => (
-                          <div key={g} className="space-y-1.5">
-                            <span className="text-[11px] font-semibold text-slate-300">{g}</span>
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5">
-                              {meta.templates
-                                .filter((t) => t.genre === g)
-                                .map((t) => (
-                                  <button
-                                    key={t.id}
-                                    type="button"
-                                    title={t.persona}
-                                    onClick={() => {
-                                      setShowTemplates(false);
-                                      setFormInit(formFromTemplate(t));
-                                    }}
-                                    className="text-left rounded-lg border border-slate-700/80 bg-[#090d14] hover:border-amber-400/50 px-2.5 py-2 cursor-pointer"
-                                  >
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="text-xs font-semibold text-slate-100 truncate">{t.label}</span>
-                                      <span className="rounded border border-slate-700 px-1 text-[10px] text-slate-400 shrink-0">
-                                        {t.role_type}
-                                      </span>
-                                    </div>
-                                    <p className="text-[10.5px] text-slate-500 line-clamp-2 mt-0.5">{t.persona}</p>
-                                    {usedTemplates.has(t.id) ? (
-                                      <span className="text-[10px] text-emerald-400">已用过此模板</span>
-                                    ) : null}
-                                  </button>
-                                ))}
-                            </div>
-                          </div>
-                        ))}
-                    </div>
-                  ) : null}
                 </div>
               )}
 
+              {!formInit ? (
+              <>
               <div className="flex items-center gap-1 flex-wrap">
                 {genreTabs.map((g) => {
                   const count =
@@ -1363,8 +1408,10 @@ export default function AssetLibraryModal({
               </div>
               {actors.length === 0 ? (
                 <p className="text-center text-xs text-slate-500 py-6">
-                  演员库还是空的，点「+ 新建演员」拖入一段影视片段即可建档
+                  演员库还是空的，点「新建演员」从短剧角色模板开始建档
                 </p>
+              ) : null}
+              </>
               ) : null}
             </>
           ) : (
