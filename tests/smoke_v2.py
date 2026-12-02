@@ -1113,7 +1113,7 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertEqual(body["model"], "qwen-image-2.0-pro")
         self.assertEqual(body["parameters"]["size"], "1080*1440")
         text = body["input"]["messages"][0]["content"][-1]["text"]
-        self.assertTrue(text.startswith("一张简约风格化的卡通角色形象插画"), text[:40])  # 默认简约卡通，画风放最前
+        self.assertTrue(text.startswith("一张精致的风格化角色插画"), text[:40])  # 默认简约卡通，画风放最前
         self.assertIn("角色设定：28岁男性，深灰西装", text)
         self.assertIn("单人半身像", text)
         self.assertNotIn("真实皮肤纹理", text)
