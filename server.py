@@ -44,6 +44,7 @@ from core.bailian_media import (  # noqa: E402
     STYLE_PRESETS,
     bailian_media_available,
     build_portrait_prompt,
+    get_bailian_config,
     design_voice,
     generate_images,
 )
@@ -142,7 +143,7 @@ ACTOR_TEMPLATES_PATH = os.path.join(BASE_DIR, "presets", "actor_templates.json")
 ACTOR_GENRES = ["都市", "古装", "通用", "美剧同人"]
 ACTOR_ROLE_TYPES = ["男主", "女主", "反派", "配角", "长辈"]
 ACTOR_PROFILE_KEYS = ("genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id",
-                      "art_style")
+                      "art_style", "image_source")
 STAGE_MAX_BYTES = 150 * 1024 * 1024
 STAGE_EXTS = (
     ".mp4", ".mov", ".mkv", ".webm", ".m4v",
@@ -367,9 +368,35 @@ def public_actor(actor):
         "voiceId": actor.get("voice_id") or "",
         "templateId": actor.get("template_id") or "",
         "artStyle": actor.get("art_style") or "",
+        "imageSource": actor.get("image_source") or "",
         "createdAt": actor.get("created_at"),
         "updatedAt": actor.get("updated_at"),
     }
+
+
+_LEGACY_IMAGE_MODEL = "qwen-image-2.0-pro"  # 改默认模型前生成的候选都来自它
+
+
+def portrait_source(filename):
+    """读取候选图的来源记录（模型 / 画风 / 方式）；旧文件没有记录时按文件名与历史默认值推断。"""
+    fn = str(filename or "")
+    meta = {}
+    side = os.path.join(STAGING_DIR, fn + ".json")
+    if _safe_filename(fn) and os.path.isfile(side):
+        try:
+            with open(side, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+    if not meta.get("model"):
+        m = re.search(r"(qwen-image-[\w.-]+?)(?:\.png|\.jpg|$)", fn)
+        meta["model"] = m.group(1) if m else _LEGACY_IMAGE_MODEL
+    style = meta.get("style") or ""
+    style_label = (STYLE_PRESETS.get(style) or {}).get("label", "").replace("（推荐）", "")
+    mode_label = "换造型" if meta.get("mode") == "edit" else ""
+    parts = [meta["model"]] + [x for x in (style_label, mode_label) if x]
+    return {"model": meta["model"], "style": style, "mode": meta.get("mode") or "create",
+            "label": " · ".join(parts)}
 
 
 def list_portrait_candidates(limit=60):
@@ -386,7 +413,8 @@ def list_portrait_candidates(limit=60):
                 pass
     items.sort(reverse=True)
     used = {a.get("image_filename") for a in get_store().list_actors()}
-    return [{"filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used}
+    return [{"filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used,
+             "source": portrait_source(fn)["label"]}
             for mt, fn in items[:limit]]
 
 
@@ -2582,13 +2610,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         os.makedirs(STAGING_DIR, exist_ok=True)
         prune_staging(STAGING_DIR)
+        model = get_bailian_config()["image_model"]
         out = []
         for blob in blobs:
             fn = f"portrait_{uuid.uuid4().hex[:12]}.png"
             with open(os.path.join(STAGING_DIR, fn), "wb") as f:
                 f.write(blob)
-            out.append({"filename": fn, "url": _studio_asset_url("staging", fn)})
-        self._json({"candidates": out, "mode": mode, "style": style})
+            with open(os.path.join(STAGING_DIR, fn + ".json"), "w", encoding="utf-8") as f:
+                json.dump({"model": model, "style": style, "mode": mode, "created_at": time.time()}, f, ensure_ascii=False)
+            out.append({"filename": fn, "url": _studio_asset_url("staging", fn), "source": portrait_source(fn)["label"]})
+        self._json({"candidates": out, "mode": mode, "style": style, "model": model})
 
     def _handle_design_voice(self):
         """百炼音色设计：按文字描述创建原创音色，预览音频直接作为 H3 参考原声。"""
@@ -2680,6 +2711,15 @@ class Handler(BaseHTTPRequestHandler):
         if aud_fn and not aud_dur:
             aud_dur = round(float(probe_media_info(os.path.join(ACTOR_DIR, aud_fn)).get("duration") or 0.0), 2)
         profile = {k: (data[k] if data.get(k) is not None else (existing or {}).get(k, "")) for k in ACTOR_PROFILE_KEYS}
+        if img_fn != (existing or {}).get("image_filename"):
+            if data.get("image_base64"):
+                profile["image_source"] = "本地上传"
+            elif img_fn.startswith(("portrait_", "stylecmp_")):
+                profile["image_source"] = portrait_source(img_fn)["label"]
+            elif img_fn.startswith("actor_img_"):
+                profile["image_source"] = "影视片段截帧"
+            else:
+                profile["image_source"] = data.get("image_source") or "本地上传"
         actor = st.upsert_actor({
             **profile,
             "id": aid,

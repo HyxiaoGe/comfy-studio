@@ -42,6 +42,7 @@ const EMPTY_FORM = {
   templateId: '',
   sampleLine: '',
   artStyle: '',
+  imageSource: '',
 };
 
 export function formFromTemplate(t) {
@@ -304,7 +305,10 @@ function ActorForm({
       });
       setCandidates(res.candidates || []);
       loadRecent();
-      pushToast(`已生成 ${res.candidates?.length || 0} 张候选，点一张选为定妆照（7 天内都能在「最近生成」里找回）`, 'success');
+      pushToast(
+        `已用 ${res.model || '百炼'} 生成 ${res.candidates?.length || 0} 张候选，点一张选为定妆照（7 天内都能在「最近生成」里找回）`,
+        'success'
+      );
     } catch (e) {
       pushToast(`生成失败：${e.message}`, 'error');
     } finally {
@@ -479,12 +483,18 @@ function ActorForm({
                     <button
                       key={c.filename}
                       type="button"
-                      onClick={() => patch({ imageFilename: c.filename, imageUrl: c.url, imageBase64: '' })}
+                      onClick={() => patch({ imageFilename: c.filename, imageUrl: c.url, imageBase64: '', imageSource: c.source || '' })}
+                      title={c.source ? `由 ${c.source} 生成` : ''}
                       className={`relative aspect-[3/4] rounded-lg overflow-hidden border-2 cursor-pointer ${
                         picked ? 'border-emerald-400' : 'border-transparent hover:border-slate-500'
                       }`}
                     >
                       <img src={c.url} alt="候选" className="w-full h-full object-cover" />
+                      {c.source ? (
+                        <span className="absolute bottom-0 inset-x-0 bg-black/60 px-1 py-0.5 text-[9.5px] text-slate-200 truncate">
+                          {c.source}
+                        </span>
+                      ) : null}
                       {picked ? (
                         <span className="absolute top-1 right-1 rounded-full bg-emerald-500 p-0.5">
                           <Check className="w-3 h-3 text-white" />
@@ -507,16 +517,17 @@ function ActorForm({
                         <button
                           key={c.filename}
                           type="button"
-                          title={c.used ? '已被某个演员用作定妆照' : ''}
-                          onClick={() => patch({ imageFilename: c.filename, imageUrl: c.url, imageBase64: '' })}
+                          title={`由 ${c.source || '未知模型'} 生成${c.used ? '（已被某个演员用作定妆照）' : ''}`}
+                          onClick={() => patch({ imageFilename: c.filename, imageUrl: c.url, imageBase64: '', imageSource: c.source || '' })}
                           className={`relative shrink-0 w-16 aspect-[3/4] rounded-md overflow-hidden border-2 cursor-pointer ${
                             picked ? 'border-emerald-400' : 'border-transparent hover:border-slate-500'
                           }`}
                         >
                           <img src={c.url} alt="候选" loading="lazy" className="w-full h-full object-cover" />
-                          {c.used ? (
-                            <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[9px] text-slate-300 text-center">已用</span>
-                          ) : null}
+                          <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[8.5px] text-slate-300 text-center truncate px-0.5">
+                            {c.used ? '已用 · ' : ''}
+                            {(c.source || '').split(' · ')[0].replace('qwen-image-', '')}
+                          </span>
                         </button>
                       );
                     })}
@@ -713,12 +724,20 @@ function ActorForm({
       )}
 
       <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3">
-        <div className="aspect-square rounded-lg border border-slate-800 bg-black overflow-hidden flex items-center justify-center">
+        <div className="relative aspect-square rounded-lg border border-slate-800 bg-black overflow-hidden flex items-center justify-center">
           {form.imageUrl ? (
             <img src={form.imageUrl} alt="定妆照" className="w-full h-full object-cover" />
           ) : (
-            <span className="text-[10px] text-slate-600">待截取头像</span>
+            <span className="text-[10px] text-slate-600">待选定妆照</span>
           )}
+          {form.imageUrl && form.imageSource ? (
+            <span
+              title={`定妆照来源：${form.imageSource}`}
+              className="absolute bottom-0 inset-x-0 bg-black/65 px-1 py-0.5 text-[9px] text-slate-200 truncate"
+            >
+              {form.imageSource}
+            </span>
+          ) : null}
         </div>
         <div className="space-y-2 min-w-0">
           <input
@@ -1162,6 +1181,14 @@ export default function AssetLibraryModal({
                             无头像
                           </div>
                         )}
+                        {a.imageSource ? (
+                          <span
+                            title={`定妆照来源：${a.imageSource}`}
+                            className="absolute top-1.5 left-1.5 max-w-[85%] truncate rounded bg-black/65 px-1.5 py-0.5 text-[9.5px] text-slate-200"
+                          >
+                            {a.imageSource}
+                          </span>
+                        ) : null}
                         {a.hasVoice ? (
                           <button
                             type="button"
@@ -1215,6 +1242,7 @@ export default function AssetLibraryModal({
                                   voiceId: a.voiceId,
                                   templateId: a.templateId,
                                   artStyle: a.artStyle,
+                                  imageSource: a.imageSource,
                                 })
                               }
                               className="rounded p-1 text-slate-500 hover:text-slate-200 cursor-pointer"

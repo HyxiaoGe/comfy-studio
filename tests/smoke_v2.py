@@ -1126,6 +1126,16 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertEqual(code, 200)
         listed = [c["filename"] for c in rc["candidates"]]
         self.assertTrue(all(c["filename"] in listed for c in r["candidates"]))  # 刷新后仍能找回
+        self.assertEqual(r["model"], "qwen-image-3.0")
+        self.assertEqual(r["candidates"][0]["source"], "qwen-image-3.0 · 3D 精模瓷肌")
+        self.assertEqual([c for c in rc["candidates"] if c["filename"] == pick][0]["source"], "qwen-image-3.0 · 3D 精模瓷肌")
+        stg = os.path.join(OUTPUTS, "assets", "_staging")
+        open(os.path.join(stg, "portrait_legacy000000.png"), "wb").write(b"x")
+        open(os.path.join(stg, "stylecmp_B_qwen-image-2.1-turbo.png"), "wb").write(b"x")
+        code, rc2 = http("GET", "/api/actors/portrait-candidates")
+        src = {c["filename"]: c["source"] for c in rc2["candidates"]}
+        self.assertEqual(src["portrait_legacy000000.png"], "qwen-image-2.0-pro")
+        self.assertEqual(src["stylecmp_B_qwen-image-2.1-turbo.png"], "qwen-image-2.1-turbo")
         code, _ct, blob = http("GET", r["candidates"][1]["url"], raw=True)
         self.assertEqual(code, 200)
         self.assertEqual(blob[:4], b"\x89PNG")
@@ -1135,6 +1145,7 @@ class P7ActorTemplates(unittest.TestCase):
         content = FAKE_BAILIAN.requests[-1][2]["input"]["messages"][0]["content"]
         self.assertTrue(content[0]["image"].startswith("data:image/png;base64,"))
         self.assertIn("保持角色的脸型、五官", content[-1]["text"])
+        self.assertEqual(r2["candidates"][0]["source"], "qwen-image-3.0 · 3D 精模瓷肌 · 换造型")
         code, r3 = http("POST", "/api/actors/generate-portraits", body={"prompt": "x", "style": "photoreal", "n": 1})
         self.assertEqual(r3["style"], "photoreal")
         self.assertIn("仿真人角色形象", FAKE_BAILIAN.requests[-1][2]["input"]["messages"][0]["content"][-1]["text"])
@@ -1160,6 +1171,7 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertEqual((act["genre"], act["roleType"], act["templateId"], act["voiceId"], act["artStyle"]),
                          ("都市", "男主", "tpl_ceo", v["voiceId"], "bjd3d"))
         self.assertTrue(os.path.isfile(os.path.join(OUTPUTS, "assets", "actors", pick)))
+        self.assertEqual(act["imageSource"], "qwen-image-3.0 · 3D 精模瓷肌")
         # 只改名字时不应清空档案字段
         code, a2 = http("POST", "/api/actors", body={"id": act["id"], "name": "顾总"})
         self.assertEqual((a2["actor"]["name"], a2["actor"]["genre"], a2["actor"]["voiceId"]), ("顾总", "都市", v["voiceId"]))

@@ -148,7 +148,7 @@ def seed_assets(store, assets_root, presets_sfx_dir, images_dir, audio_dir):
 
 
 # 花钱生成的 AI 候选（定妆照 / 设计音色 / 画风对比）保留更久，避免没入库就被清掉
-PAID_STAGING_PREFIXES = ("portrait_", "stylecmp_", "voice_vd_")
+PAID_STAGING_PREFIXES = ("portrait_", "stylecmp_", "voice_vd_")  # 含同名 .json 来源记录
 PAID_STAGING_MAX_AGE = 7 * 86400
 
 
