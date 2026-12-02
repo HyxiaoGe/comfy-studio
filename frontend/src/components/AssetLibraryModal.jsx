@@ -960,13 +960,26 @@ function ActorForm({
             className={`${inputCls} leading-relaxed`}
           />
           {form.audioUrl ? (
-            <div className="flex items-center gap-2">
-              <audio src={form.audioUrl} controls className="h-8 flex-1 min-w-0" />
+            <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1.5">
+              <Check className="w-3.5 h-3.5 text-emerald-300" />
+              <span className="text-[11px] text-emerald-200">已绑定原声</span>
               <span className="text-[11px] text-emerald-300 tabular-nums">{form.audioDuration}s</span>
               <button
                 type="button"
-                onClick={() => patch({ audioFilename: '', audioUrl: '', audioDuration: 0 })}
-                className="text-[11px] text-slate-500 hover:text-rose-300 cursor-pointer"
+                onClick={() => toggleVoice(form.audioFilename, form.audioUrl)}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 px-2 py-0.5 text-[11px] text-emerald-100 hover:bg-emerald-500/20 cursor-pointer"
+              >
+                {playingVoice === form.audioFilename ? (
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                ) : (
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                )}
+                <span>{playingVoice === form.audioFilename ? '停止' : '试听'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => patch({ audioFilename: '', audioUrl: '', audioDuration: 0, voiceId: '' })}
+                className="ml-auto text-[11px] text-slate-500 hover:text-rose-300 cursor-pointer"
               >
                 移除
               </button>
