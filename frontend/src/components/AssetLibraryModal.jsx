@@ -41,6 +41,7 @@ const EMPTY_FORM = {
   voiceId: '',
   templateId: '',
   sampleLine: '',
+  artStyle: '',
 };
 
 export function formFromTemplate(t) {
@@ -135,9 +136,18 @@ function useAudioPreview() {
   return { playingKey, toggle };
 }
 
-function ActorForm({ initial, onCancel, onSaved, aiAvailable = false, genres = [], roleTypes = [] }) {
+function ActorForm({
+  initial,
+  onCancel,
+  onSaved,
+  aiAvailable = false,
+  genres = [],
+  roleTypes = [],
+  artStyles = [],
+  defaultArtStyle = 'cartoon',
+}) {
   const { pushToast } = useToast();
-  const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}) });
+  const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
   const [source, setSource] = useState(aiAvailable ? 'ai' : 'video'); // ai | video | upload
   const [candidates, setCandidates] = useState([]);
   const [editPrompt, setEditPrompt] = useState('');
@@ -247,6 +257,7 @@ function ActorForm({ initial, onCancel, onSaved, aiAvailable = false, genres = [
       const res = await postJson('/api/actors/generate-portraits', {
         mode,
         prompt,
+        style: form.artStyle || defaultArtStyle,
         n: 4,
         ref_image_filename: mode === 'edit' ? form.imageFilename : undefined,
       });
@@ -313,6 +324,7 @@ function ActorForm({ initial, onCancel, onSaved, aiAvailable = false, genres = [
         voice_prompt: form.voicePrompt || '',
         voice_id: form.voiceId || '',
         template_id: form.templateId || '',
+        art_style: form.artStyle || '',
       };
       if (form.imageBase64) body.image_base64 = form.imageBase64;
       else body.image_filename = form.imageFilename;
@@ -367,10 +379,24 @@ function ActorForm({ initial, onCancel, onSaved, aiAvailable = false, genres = [
               minHeight={52}
               value={form.appearance}
               onChange={(e) => patch({ appearance: e.target.value })}
-              placeholder="年龄、五官、发型、服装、气质（会自动补上：单人半身、正脸、纯色背景，适合做 H3 参考图）"
+              placeholder="少写细节、多写特征：年龄、发型发色、一两个五官特点、服装、神态（画风和构图会自动补上）"
               className={`${inputCls} leading-relaxed`}
             />
             <div className="flex flex-wrap items-center gap-2">
+              {artStyles.length ? (
+                <select
+                  value={form.artStyle || defaultArtStyle}
+                  onChange={(e) => patch({ artStyle: e.target.value })}
+                  title="同一部剧的角色请保持同一画风"
+                  className="rounded-lg border border-slate-700/80 bg-[#090d14] px-2 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-blue-500"
+                >
+                  {artStyles.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      画风：{o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <button
                 type="button"
                 disabled={Boolean(busy)}
@@ -911,6 +937,8 @@ export default function AssetLibraryModal({
                   aiAvailable={meta.aiAvailable}
                   genres={meta.genres || []}
                   roleTypes={meta.roleTypes || []}
+                  artStyles={meta.artStyles || []}
+                  defaultArtStyle={meta.defaultArtStyle || 'cartoon'}
                   onCancel={() => setFormInit(null)}
                   onSaved={() => {
                     setFormInit(null);
@@ -1076,6 +1104,7 @@ export default function AssetLibraryModal({
                                   voicePrompt: a.voicePrompt,
                                   voiceId: a.voiceId,
                                   templateId: a.templateId,
+                                  artStyle: a.artStyle,
                                 })
                               }
                               className="rounded p-1 text-slate-500 hover:text-slate-200 cursor-pointer"

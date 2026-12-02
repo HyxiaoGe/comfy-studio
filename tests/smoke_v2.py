@@ -1077,6 +1077,9 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertTrue(d["aiAvailable"])
         self.assertEqual(len(d["templates"]), 16)
         self.assertEqual({t["genre"] for t in d["templates"]}, {"都市", "古装", "通用"})
+        self.assertEqual(d["defaultArtStyle"], "cartoon")
+        self.assertEqual([x["value"] for x in d["artStyles"]], ["cartoon", "guoman3d", "realistic"])
+        self.assertFalse(any("写实" in t["appearance"] for t in d["templates"]))
         for t in d["templates"]:
             for k in ("id", "label", "default_name", "role_type", "persona", "appearance", "voice_prompt"):
                 self.assertTrue(t.get(k), (t["id"], k))
@@ -1109,7 +1112,13 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertEqual(auth, "Bearer fake-dashscope")
         self.assertEqual(body["model"], "qwen-image-2.0-pro")
         self.assertEqual(body["parameters"]["size"], "1080*1440")
-        self.assertIn("单人半身肖像", body["input"]["messages"][0]["content"][-1]["text"])
+        text = body["input"]["messages"][0]["content"][-1]["text"]
+        self.assertTrue(text.startswith("一张简约风格化的卡通角色形象插画"), text[:40])  # 默认简约卡通，画风放最前
+        self.assertIn("角色设定：28岁男性，深灰西装", text)
+        self.assertIn("单人半身像", text)
+        self.assertNotIn("真实皮肤纹理", text)
+        self.assertTrue(body["parameters"]["negative_prompt"].startswith("照片，摄影，真人"))
+        self.assertEqual(r["style"], "cartoon")
         pick = r["candidates"][1]["filename"]
         code, _ct, blob = http("GET", r["candidates"][1]["url"], raw=True)
         self.assertEqual(code, 200)
@@ -1119,7 +1128,12 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertEqual(code, 200, r2)
         content = FAKE_BAILIAN.requests[-1][2]["input"]["messages"][0]["content"]
         self.assertTrue(content[0]["image"].startswith("data:image/png;base64,"))
-        self.assertIn("保持图中人物的面部五官", content[-1]["text"])
+        self.assertIn("保持图中角色的脸型、五官", content[-1]["text"])
+        code, r3 = http("POST", "/api/actors/generate-portraits", body={"prompt": "x", "style": "realistic", "n": 1})
+        self.assertEqual(r3["style"], "realistic")
+        self.assertIn("真实皮肤纹理", FAKE_BAILIAN.requests[-1][2]["input"]["messages"][0]["content"][-1]["text"])
+        code, r4 = http("POST", "/api/actors/generate-portraits", body={"prompt": "x", "style": "bogus", "n": 1})
+        self.assertEqual(r4["style"], "cartoon")
         code, bad = http("POST", "/api/actors/design-voice", body={"voice_prompt": "低沉男声", "preview_text": "太短"})
         self.assertEqual(code, 400)
         code, v = http("POST", "/api/actors/design-voice", body={
@@ -1131,13 +1145,14 @@ class P7ActorTemplates(unittest.TestCase):
         code, a = http("POST", "/api/actors", body={
             "name": "顾景深", "persona": "冷峻", "image_filename": pick, "audio_filename": v["audioFilename"],
             "genre": "都市", "role_type": "男主", "gender": "男", "age_group": "青年",
-            "appearance": "28岁男性", "voice_prompt": "低沉", "voice_id": v["voiceId"], "template_id": "tpl_ceo"})
+            "appearance": "28岁男性", "voice_prompt": "低沉", "voice_id": v["voiceId"], "template_id": "tpl_ceo",
+            "art_style": "cartoon"})
         self.assertEqual(code, 200, a)
         act = a["actor"]
         self.assertTrue(act["hasVoice"])
         self.assertTrue(act["imageUrl"].startswith("/studio-assets/actors/"))
-        self.assertEqual((act["genre"], act["roleType"], act["templateId"], act["voiceId"]),
-                         ("都市", "男主", "tpl_ceo", v["voiceId"]))
+        self.assertEqual((act["genre"], act["roleType"], act["templateId"], act["voiceId"], act["artStyle"]),
+                         ("都市", "男主", "tpl_ceo", v["voiceId"], "cartoon"))
         self.assertTrue(os.path.isfile(os.path.join(OUTPUTS, "assets", "actors", pick)))
         # 只改名字时不应清空档案字段
         code, a2 = http("POST", "/api/actors", body={"id": act["id"], "name": "顾总"})

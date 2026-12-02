@@ -29,6 +29,7 @@ def _json_loads(raw, default):
 # 演员档案扩展字段（题材 / 角色定位 / 外貌与音色描述 / 百炼音色 ID / 来源模板）
 ACTOR_PROFILE_FIELDS = (
     "genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id",
+    "art_style",
 )
 
 

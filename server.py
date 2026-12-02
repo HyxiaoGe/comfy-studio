@@ -39,10 +39,11 @@ from core.asset_library import (  # noqa: E402
     seed_assets,
 )
 from core.bailian_media import (  # noqa: E402
-    PORTRAIT_NEGATIVE,
+    DEFAULT_STYLE,
     PORTRAIT_SIZE,
-    PORTRAIT_SUFFIX,
+    STYLE_PRESETS,
     bailian_media_available,
+    build_portrait_prompt,
     design_voice,
     generate_images,
 )
@@ -140,7 +141,8 @@ PRESETS_SFX_DIR = os.path.join(BASE_DIR, "presets", "sfx")
 ACTOR_TEMPLATES_PATH = os.path.join(BASE_DIR, "presets", "actor_templates.json")
 ACTOR_GENRES = ["都市", "古装", "通用", "美剧同人"]
 ACTOR_ROLE_TYPES = ["男主", "女主", "反派", "配角", "长辈"]
-ACTOR_PROFILE_KEYS = ("genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id")
+ACTOR_PROFILE_KEYS = ("genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id",
+                      "art_style")
 STAGE_MAX_BYTES = 150 * 1024 * 1024
 STAGE_EXTS = (
     ".mp4", ".mov", ".mkv", ".webm", ".m4v",
@@ -364,6 +366,7 @@ def public_actor(actor):
         "voicePrompt": actor.get("voice_prompt") or "",
         "voiceId": actor.get("voice_id") or "",
         "templateId": actor.get("template_id") or "",
+        "artStyle": actor.get("art_style") or "",
         "createdAt": actor.get("created_at"),
         "updatedAt": actor.get("updated_at"),
     }
@@ -2203,6 +2206,8 @@ class Handler(BaseHTTPRequestHandler):
                 "genres": ACTOR_GENRES,
                 "roleTypes": ACTOR_ROLE_TYPES,
                 "aiAvailable": bailian_media_available(),
+                "artStyles": [{"value": k, "label": v["label"]} for k, v in STYLE_PRESETS.items()],
+                "defaultArtStyle": DEFAULT_STYLE,
             })
         elif path == "/api/agent/messages":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -2531,6 +2536,9 @@ class Handler(BaseHTTPRequestHandler):
             n = max(1, min(6, int(data.get("n") or 4)))
         except (TypeError, ValueError):
             n = 4
+        style = str(data.get("style") or DEFAULT_STYLE)
+        if style not in STYLE_PRESETS:
+            style = DEFAULT_STYLE
         refs = []
         if mode == "edit":
             ref_fn = str(data.get("ref_image_filename") or "").strip()
@@ -2541,11 +2549,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "换造型需要先有一张定妆照"}, 400)
                 return
             refs = [ref_path]
-            prompt = f"保持图中人物的面部五官、脸型、肤色和年龄完全不变，{text}{PORTRAIT_SUFFIX}"
-        else:
-            prompt = text + PORTRAIT_SUFFIX
+        prompt, negative = build_portrait_prompt(text, style=style, edit=(mode == "edit"))
         try:
-            blobs = generate_images(prompt, n=n, size=PORTRAIT_SIZE, negative_prompt=PORTRAIT_NEGATIVE,
+            blobs = generate_images(prompt, n=n, size=PORTRAIT_SIZE, negative_prompt=negative,
                                     seed=data.get("seed") if isinstance(data.get("seed"), int) else None,
                                     ref_image_paths=refs)
         except ValueError as e:
@@ -2562,7 +2568,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(os.path.join(STAGING_DIR, fn), "wb") as f:
                 f.write(blob)
             out.append({"filename": fn, "url": _studio_asset_url("staging", fn)})
-        self._json({"candidates": out, "mode": mode})
+        self._json({"candidates": out, "mode": mode, "style": style})
 
     def _handle_design_voice(self):
         """百炼音色设计：按文字描述创建原创音色，预览音频直接作为 H3 参考原声。"""

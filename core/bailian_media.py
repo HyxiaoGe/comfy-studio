@@ -22,15 +22,43 @@ DEFAULT_BASE = "https://dashscope.aliyuncs.com/api/v1/services"
 DEFAULT_IMAGE_MODEL = "qwen-image-2.0-pro"
 DEFAULT_VOICE_MODEL = "qwen-audio-3.1-tts-flash"
 
-PORTRAIT_SUFFIX = (
-    "。单人半身肖像，正面微侧，目视镜头，自然表情，均匀柔和的影棚光，纯净浅灰色背景，"
-    "写实电影质感，高清细节，真实皮肤纹理"
-)
-PORTRAIT_NEGATIVE = (
-    "多人，两个人，文字，水印，logo，畸形手指，多余肢体，蜡像感，过度磨皮，塑料皮肤，卡通，动漫，"
-    "低清晰度，模糊，构图混乱，背景杂乱"
-)
 PORTRAIT_SIZE = "1080*1440"
+
+# 定妆照画风预设：lead 放在提示词最前面（权重最高），composition 固定 H3 参考图构图，negative 排除冲突画风
+PORTRAIT_COMPOSITION = "单人半身像，正面微侧，目视前方，表情自然，纯色浅灰色干净背景，人物居中，完整露出头部和肩膀"
+COMMON_NEGATIVE = "多人，两个人，文字，水印，logo，畸形手指，多余肢体，低清晰度，模糊，构图混乱，背景杂乱"
+STYLE_PRESETS = {
+    "cartoon": {
+        "label": "简约卡通（推荐）",
+        "lead": "一张简约风格化的卡通角色形象插画，扁平插画结合柔和的3D卡通质感，类似品牌吉祥物和头像设计的风格，"
+                "五官大幅简化，眼睛是简洁的几何形状，鼻子只用一笔带过或省略，圆润流畅的轮廓，干净的大色块，"
+                "柔和的渐变光影，皮肤是光滑的纯色、没有任何纹理，一眼就能看出不是真人",
+        "negative": "照片，摄影，真人，写实，超写实，半写实，皮肤纹理，毛孔，皱纹细节，3D扫描，电影剧照，影棚人像，"
+                    "复杂细节，" + COMMON_NEGATIVE,
+    },
+    "guoman3d": {
+        "label": "国漫 3D",
+        "lead": "国产3D动画角色形象，CG渲染，精致风格化的五官，柔和的皮肤着色，立体光影，动画电影质感，非真人",
+        "negative": "照片，摄影，真人，写实照片，皮肤毛孔，3D扫描，" + COMMON_NEGATIVE,
+    },
+    "realistic": {
+        "label": "写实",
+        "lead": "写实电影质感人像摄影，均匀柔和的影棚光，真实皮肤纹理，高清细节",
+        "negative": "卡通，动漫，蜡像感，过度磨皮，塑料皮肤，" + COMMON_NEGATIVE,
+    },
+}
+DEFAULT_STYLE = "cartoon"
+
+
+def build_portrait_prompt(appearance, style=DEFAULT_STYLE, edit=False):
+    """返回 (prompt, negative)。edit=True 时是「保持同一张脸换造型」的指令。"""
+    preset = STYLE_PRESETS.get(style) or STYLE_PRESETS[DEFAULT_STYLE]
+    text = (appearance or "").strip().rstrip("。")
+    if edit:
+        body = f"保持图中角色的脸型、五官、肤色、年龄和画风完全不变，只做以下修改：{text}"
+    else:
+        body = f"角色设定：{text}"
+    return f"{preset['lead']}。{body}。{PORTRAIT_COMPOSITION}", preset["negative"]
 
 
 def get_bailian_config(env=None):

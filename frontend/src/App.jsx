@@ -2154,8 +2154,13 @@ export default function App() {
           audioDuration: actor.hasVoice ? actor.audioDuration || 0 : 0,
           actorId: actor.id,
           persona: actor.persona || '',
+          artStyle: actor.artStyle || '',
         },
       ];
+      const styles = new Set(curRefs.map((r) => r.artStyle).filter(Boolean));
+      if (actor.artStyle && styles.size && !styles.has(actor.artStyle)) {
+        pushToast('提醒：这位演员的画风和本项目已挂载的演员不一致，同一部剧建议统一画风', 'info');
+      }
     }
     const anyVoice = nextRefs.some((r) => Boolean(r.audioFilename));
     const nextDm =
