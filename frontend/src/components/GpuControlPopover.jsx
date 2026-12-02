@@ -42,8 +42,22 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
   const formInitRef = useRef(false);
 
   useEffect(() => {
-    if (health?.gpu) setStatus(health.gpu);
+    if (health?.gpu && !health._stale) setStatus(health.gpu);
   }, [health]);
+
+  // /api/gpu/status 只要 1ms，刷新页面后先用它点亮胶囊，不必等较慢的 /api/health
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/gpu/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((st) => {
+        if (alive && st?.activeTarget) setStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!status) return;
@@ -138,8 +152,12 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
   const booting = gpu.powerState === 'booting';
   const cloudUp = gpu.powerState === 'online';
   const progressBusy = Boolean(gpuProgress?.busy);
-  const pct =
-    gpuProgress?.total > 0 ? Math.min(100, Math.round((gpuProgress.done / gpuProgress.total) * 100)) : 0;
+  const pct = Number.isFinite(gpuProgress?.pct)
+    ? Math.min(100, Math.round(gpuProgress.pct))
+    : gpuProgress?.total > 0
+    ? Math.min(100, Math.round((gpuProgress.done / gpuProgress.total) * 100))
+    : 0;
+  const stale = !health || Boolean(health._stale);
   const comfyOk = health?.comfyui === 'ok';
   const res = (gpu.h3Megapixels ?? health?.h3_megapixels ?? 0.4) >= 1 ? '768p' : '480p';
 
@@ -155,6 +173,8 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
 
   const dotCls = progressBusy
     ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.75)] animate-pulse'
+    : stale
+    ? 'bg-slate-500 animate-pulse'
     : booting
     ? 'bg-sky-400 animate-pulse'
     : comfyOk

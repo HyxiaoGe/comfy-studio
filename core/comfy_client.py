@@ -35,10 +35,30 @@ def http_json(method, url, payload=None, timeout=60):
         raise RuntimeError("HTTP %s %s 失败：%s" % (e.code, url, body[:500])) from e
 
 
-def http_get_bytes(url, timeout=300):
+def http_get_bytes(url, timeout=300, progress_cb=None, chunk_size=64 * 1024):
+    """下载二进制内容；progress_cb(done_bytes, total_bytes) 用于回传进度（total 未知时为 0）。"""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return resp.read()
+            if progress_cb is None:
+                return resp.read()
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            parts = []
+            done = 0
+            progress_cb(0, total)
+            while True:
+                chunk = resp.read(chunk_size)
+                if not chunk:
+                    break
+                parts.append(chunk)
+                done += len(chunk)
+                try:
+                    progress_cb(done, total)
+                except Exception:  # noqa: BLE001
+                    pass
+            return b"".join(parts)
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")
         raise RuntimeError("HTTP %s %s 失败：%s" % (e.code, url, body[:500])) from e
@@ -308,7 +328,18 @@ def wait_history(server, prompt_id, timeout=600, poll_interval=5):
         time.sleep(poll_interval)
 
 
-def download_outputs(server, entry, out_dir, file_id, media_keys=("images",), overwrite=True):
+def delete_queued_prompts(server, prompt_ids, timeout=10):
+    """从 ComfyUI 排队队列中删除尚未开始的 prompt（任务失败时清理，避免继续白跑显卡）。"""
+    ids = [p for p in (prompt_ids or []) if p]
+    if not ids:
+        return
+    try:
+        http_json("POST", "%s/queue" % server.rstrip("/"), {"delete": ids}, timeout=timeout)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def download_outputs(server, entry, out_dir, file_id, media_keys=("images",), overwrite=True, progress_cb=None):
     """从 history 条目下载生成的图片或视频文件，返回本地文件路径列表。"""
     os.makedirs(out_dir, exist_ok=True)
     if overwrite:
@@ -333,7 +364,7 @@ def download_outputs(server, entry, out_dir, file_id, media_keys=("images",), ov
                         {"filename": filename, "subfolder": subfolder, "type": ftype}
                     ),
                 )
-                data = http_get_bytes(url)
+                data = http_get_bytes(url, progress_cb=progress_cb)
                 default_ext = (
                     ".mp3"
                     if key == "audio"

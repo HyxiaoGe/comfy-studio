@@ -246,13 +246,18 @@ export default function ShotCard({
                     ? '排队生成视频…'
                     : shot.videoProvider === 'bailian'
                     ? '万相云端生成中…'
-                    : 'H3 视频渲染中…'
+                    : shot.videoProgress?.label || 'H3 视频渲染中…'
                   : shot.status === 'queued'
                   ? '排队中…'
                   : imageEngine === 'kontext'
                   ? 'Kontext 绘制中…'
                   : '绘制中…'}
               </span>
+              {vidBusy && shot.videoProgress?.pct > 0 ? (
+                <div className="w-2/3 h-1 rounded-full bg-slate-800 overflow-hidden">
+                  <div className="h-full bg-indigo-400 transition-all duration-500" style={{ width: `${shot.videoProgress.pct}%` }} />
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -434,13 +439,18 @@ export default function ShotCard({
                   ? '排队等待中…'
                   : shot.videoProvider === 'bailian'
                   ? '万相云端生成中…'
-                  : 'MiniMax H3 生成中…'
+                  : shot.videoProgress?.label || 'MiniMax H3 生成中…'
                 : shot.status === 'queued'
                 ? '排队等待显存…'
                 : imageEngine === 'kontext'
                 ? 'Kontext 绘制中…'
                 : 'SDXL 绘制中…'}
             </span>
+            {vidBusy && shot.videoProgress?.pct > 0 ? (
+              <div className="w-2/3 h-1 rounded-full bg-slate-800 overflow-hidden">
+                <div className="h-full bg-indigo-400 transition-all duration-500" style={{ width: `${shot.videoProgress.pct}%` }} />
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

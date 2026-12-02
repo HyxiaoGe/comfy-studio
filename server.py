@@ -46,6 +46,7 @@ from core.cloud_video_client import (  # noqa: E402
 from core.comfy_client import (  # noqa: E402
     DEFAULT_SERVER,
     check_comfyui_health,
+    delete_queued_prompts,
     download_outputs,
     load_json,
     probe_comfy_capabilities,
@@ -53,6 +54,7 @@ from core.comfy_client import (  # noqa: E402
     upload_image,
     wait_history,
 )
+from core.comfy_progress import ComfyProgressListener  # noqa: E402
 from core.director_agent import DirectorAgent, default_tool_llm, get_agent_llm_config  # noqa: E402
 from core.prompt_rules import enforce_h3_rules  # noqa: E402
 from core.ffmpeg_composer import (  # noqa: E402
@@ -139,7 +141,7 @@ DEFAULT_WIDTH = 1344
 DEFAULT_HEIGHT = 768
 
 jobs = {}
-jobs_lock = threading.Lock()
+jobs_lock = threading.RLock()
 job_queue = queue.Queue()
 cloud_queue = queue.Queue()
 
@@ -589,6 +591,80 @@ def _normalize_size(width, height):
     return DEFAULT_WIDTH, DEFAULT_HEIGHT
 
 
+SHOT_STAGE_LABELS = {
+    "pending": "等待中",
+    "uploading": "上传参考素材",
+    "queued": "显卡排队中",
+    "loading": "加载模型（首镜较慢）",
+    "encoding": "编码提示词与参考",
+    "processing": "预处理",
+    "sampling": "采样",
+    "decoding": "解码视频",
+    "saving": "保存视频",
+    "finished": "渲染完成",
+    "downloading": "回传视频",
+    "subtitling": "生成字幕预览",
+    "cloud": "云端生成中",
+    "done": "完成",
+}
+# 单镜内各阶段对应的进度区间（0~1）
+_STAGE_SPAN = {
+    "pending": (0.0, 0.0), "uploading": (0.0, 0.02), "queued": (0.0, 0.0), "loading": (0.02, 0.1),
+    "encoding": (0.1, 0.14), "processing": (0.1, 0.14), "sampling": (0.14, 0.8), "decoding": (0.8, 0.86),
+    "saving": (0.86, 0.9), "finished": (0.9, 0.9), "downloading": (0.9, 0.99), "subtitling": (0.99, 0.995),
+    "cloud": (0.05, 0.9), "done": (1.0, 1.0),
+}
+
+
+def _shot_state_view(st):
+    stage = st.get("stage") or "pending"
+    lo, hi = _STAGE_SPAN.get(stage, (0.0, 0.0))
+    frac = 0.0
+    label = SHOT_STAGE_LABELS.get(stage, stage)
+    step, steps = int(st.get("step") or 0), int(st.get("steps") or 0)
+    if stage == "sampling" and steps > 0:
+        frac = min(1.0, step / steps)
+        label = f"采样 {step}/{steps} 步"
+    elif stage == "downloading":
+        done_b, total_b = int(st.get("bytes_done") or 0), int(st.get("bytes_total") or 0)
+        if total_b > 0:
+            frac = min(1.0, done_b / total_b)
+            label = f"回传视频 {done_b / 1048576:.1f}/{total_b / 1048576:.1f}MB"
+        elif done_b:
+            label = f"回传视频 {done_b / 1048576:.1f}MB"
+    elif stage == "loading" and st.get("since"):
+        label = f"{label} · {int(time.time() - st['since'])}s"
+    return {"stage": stage, "label": label, "pct": round(100.0 * (lo + (hi - lo) * frac), 1)}
+
+
+def _set_shot_state(job, idx, stage, **extra):
+    with jobs_lock:
+        states = job.setdefault("shot_states", [])
+        while len(states) <= idx:
+            states.append({"stage": "pending"})
+        prev = states[idx]
+        nxt = {"stage": stage}
+        nxt.update({k: v for k, v in extra.items() if v is not None})
+        nxt["since"] = prev.get("since") if prev.get("stage") == stage and prev.get("since") else time.time()
+        states[idx] = nxt
+
+
+def job_progress_view(job):
+    with jobs_lock:
+        states = [dict(x) for x in (job.get("shot_states") or [])]
+        total = int(job.get("total") or 0)
+        done = int(job.get("done") or 0)
+    views = [_shot_state_view(x) for x in states]
+    if total <= 0:
+        return {"pct": 0.0, "label": "", "shots": views}
+    agg = sum(min(100.0, v["pct"]) for v in views[:total]) if views else done * 100.0
+    agg = max(agg, done * 100.0)
+    active = next((v for v in views if v["stage"] not in ("done", "pending", "queued")), None)
+    if active is None and views and any(v["stage"] == "queued" for v in views):
+        active = {"label": "显卡排队中"}
+    return {"pct": round(agg / total, 1), "label": (active or {}).get("label", ""), "shots": views}
+
+
 def public_job(job):
     return {
         "id": job["id"],
@@ -605,6 +681,7 @@ def public_job(job):
         "items": list(job["items"]),
         "out_dir": os.path.abspath(OUT_DIR),
         "error": job["error"],
+        "progress": job_progress_view(job) if job.get("shot_states") is not None else None,
     }
 
 
@@ -1009,6 +1086,8 @@ def run_job(job_id):
             for p in (job.get("prompts") or [])
         ]
         prov = job.get("provider") or "local"
+        with jobs_lock:
+            job["shot_states"] = [{"stage": "pending"} for _ in video_shots]
         is_cloud = prov == "bailian"
         is_local_r2v = prov == "local_r2v"
         ref_paths = [
@@ -1032,6 +1111,7 @@ def run_job(job_id):
                     "请下载放入 ComfyUI/models/diffusion_models/ 后刷新，或先使用「首帧图生视频 / 百炼万相」"
                 )
             r2v_models = caps.get("h3_ref2v_models") or {}
+            _set_shot_state(job, 0, "uploading")
             for rp in ref_paths[:5]:
                 up_name = upload_image(comfy, rp)
                 uploaded_r2v_refs.append(up_name)
@@ -1046,104 +1126,18 @@ def run_job(job_id):
         else:
             template = load_json(VIDEO_WORKFLOW_PATH)
 
-        for i, vshot in enumerate(video_shots):
-            with jobs_lock:
-                job["current_index"] = i + 1
-            st.update_job(job_id, current_index=i + 1)
+        n_shots = len(video_shots)
 
-            clip_id = "%s_v%02d" % (job_id, i + 1)
-            clip_seed = int(job.get("seed", DEFAULT_SEED)) + i
+        def _clip(i):
+            return "%s_v%02d" % (job_id, i + 1), int(job.get("seed", DEFAULT_SEED)) + i
+
+        def _first_frame(vshot):
             ff_fname = (vshot.get("first_frame_filename") or "").strip()
-            ff_local = (
-                os.path.join(OUT_DIR, ff_fname)
-                if ff_fname and _safe_filename(ff_fname) and os.path.isfile(os.path.join(OUT_DIR, ff_fname))
-                else ""
-            )
+            if ff_fname and _safe_filename(ff_fname) and os.path.isfile(os.path.join(OUT_DIR, ff_fname)):
+                return os.path.join(OUT_DIR, ff_fname)
+            return ""
 
-            if is_cloud:
-                out_mp4 = os.path.join(VIDEO_DIR, f"{clip_id}.mp4")
-                cres = generate_cloud_video(
-                    prompt=vshot.get("prompt") or "",
-                    out_path=out_mp4,
-                    model=job.get("cloud_model") or "wan2.6-i2v-flash",
-                    first_frame_path=ff_local or None,
-                    reference_paths=ref_paths,
-                    ref_labels=job.get("ref_labels") or [],
-                    duration=vshot.get("duration") or 5,
-                    width=job["width"],
-                    height=job["height"],
-                    resolution=job.get("resolution") or "720P",
-                    audio=job.get("keep_audio", False),
-                    seed=clip_seed,
-                )
-                saved = [cres["path"]]
-                gen_mode = cres.get("mode") or ("i2v" if ff_local else "t2v")
-            elif is_local_r2v:
-                shot_ref_names = [
-                    uploaded_ref_cache[rfn]
-                    for rfn in (vshot.get("ref_image_filenames") or [])
-                    if rfn in uploaded_ref_cache
-                ] or uploaded_r2v_refs
-                shot_aud_names = [
-                    uploaded_audio_cache[afn]
-                    for afn in (vshot.get("ref_audio_filenames") or [])
-                    if afn in uploaded_audio_cache
-                ]
-                wf = build_ref2v_workflow(
-                    template,
-                    prompt=vshot.get("prompt") or "",
-                    ref_image_names=shot_ref_names,
-                    ref_audio_names=shot_aud_names,
-                    seed=clip_seed,
-                    duration=vshot.get("duration") or 5.0,
-                    width=job["width"],
-                    height=job["height"],
-                    filename_prefix=f"video/{clip_id}",
-                    megapixels=eff_megapixels,
-                    unet_name=r2v_models.get("unet"),
-                    lora_name=r2v_models.get("lora"),
-                    clip_name=r2v_models.get("clip"),
-                    video_vae_name=r2v_models.get("video_vae"),
-                    audio_vae_name=r2v_models.get("audio_vae"),
-                    use_turbo_lora=eff_use_turbo_lora,
-                )
-                prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
-                entry = wait_history(comfy, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
-                saved = download_outputs(
-                    comfy,
-                    entry,
-                    VIDEO_DIR,
-                    clip_id,
-                    media_keys=("videos", "gifs", "images"),
-                    overwrite=True,
-                )
-                gen_mode = "r2v"
-            else:
-                first_frame_name = upload_image(comfy, ff_local) if ff_local else None
-                wf = build_video_workflow(
-                    template,
-                    prompt=vshot.get("prompt") or "",
-                    seed=clip_seed,
-                    duration=vshot.get("duration") or 5.0,
-                    width=job["width"],
-                    height=job["height"],
-                    first_frame_name=first_frame_name,
-                    filename_prefix=f"video/{clip_id}",
-                    megapixels=eff_megapixels,
-                    use_turbo_lora=eff_use_turbo_lora,
-                )
-                prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
-                entry = wait_history(comfy, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=5)
-                saved = download_outputs(
-                    comfy,
-                    entry,
-                    VIDEO_DIR,
-                    clip_id,
-                    media_keys=("videos", "gifs", "images"),
-                    overwrite=True,
-                )
-                gen_mode = "i2v" if first_frame_name else "t2v"
-
+        def _finish_shot(i, vshot, saved, gen_mode, clip_seed):
             with jobs_lock:
                 latest_item = None
                 for p in saved:
@@ -1180,6 +1174,7 @@ def run_job(job_id):
                             shot_narr = (ps.get("narration") or "").strip()
                             break
                     if shot_narr and latest_item.get("path"):
+                        _set_shot_state(job, i, "subtitling")
                         render_subtitled_video_preview(
                             latest_item["path"], shot_narr, SUB_VIDEO_CACHE_DIR
                         )
@@ -1200,6 +1195,134 @@ def run_job(job_id):
                         "sfxMix": None,
                     },
                 )
+            _set_shot_state(job, i, "done")
+
+        if is_cloud:
+            for i, vshot in enumerate(video_shots):
+                with jobs_lock:
+                    job["current_index"] = i + 1
+                st.update_job(job_id, current_index=i + 1)
+                _set_shot_state(job, i, "cloud")
+                clip_id, clip_seed = _clip(i)
+                ff_local = _first_frame(vshot)
+                cres = generate_cloud_video(
+                    prompt=vshot.get("prompt") or "",
+                    out_path=os.path.join(VIDEO_DIR, f"{clip_id}.mp4"),
+                    model=job.get("cloud_model") or "wan2.6-i2v-flash",
+                    first_frame_path=ff_local or None,
+                    reference_paths=ref_paths,
+                    ref_labels=job.get("ref_labels") or [],
+                    duration=vshot.get("duration") or 5,
+                    width=job["width"],
+                    height=job["height"],
+                    resolution=job.get("resolution") or "720P",
+                    audio=job.get("keep_audio", False),
+                    seed=clip_seed,
+                )
+                _finish_shot(i, vshot, [cres["path"]], cres.get("mode") or ("i2v" if ff_local else "t2v"), clip_seed)
+            with jobs_lock:
+                job["status"] = "done"
+            st.update_job(job_id, status="done")
+            return
+
+        # 本地 / 隧道 ComfyUI：一次性把所有镜头提交进 ComfyUI 队列，再按顺序回收结果。
+        # 回传第 i 镜视频（慢速隧道下可能要几分钟）时，显卡已经在渲染第 i+1 镜。
+        listener = ComfyProgressListener(comfy, CLIENT_ID).start()
+        submitted = []  # (prompt_id, gen_mode)
+        try:
+            for i, vshot in enumerate(video_shots):
+                clip_id, clip_seed = _clip(i)
+                if is_local_r2v:
+                    shot_ref_names = [
+                        uploaded_ref_cache[rfn]
+                        for rfn in (vshot.get("ref_image_filenames") or [])
+                        if rfn in uploaded_ref_cache
+                    ] or uploaded_r2v_refs
+                    shot_aud_names = [
+                        uploaded_audio_cache[afn]
+                        for afn in (vshot.get("ref_audio_filenames") or [])
+                        if afn in uploaded_audio_cache
+                    ]
+                    wf = build_ref2v_workflow(
+                        template,
+                        prompt=vshot.get("prompt") or "",
+                        ref_image_names=shot_ref_names,
+                        ref_audio_names=shot_aud_names,
+                        seed=clip_seed,
+                        duration=vshot.get("duration") or 5.0,
+                        width=job["width"],
+                        height=job["height"],
+                        filename_prefix=f"video/{clip_id}",
+                        megapixels=eff_megapixels,
+                        unet_name=r2v_models.get("unet"),
+                        lora_name=r2v_models.get("lora"),
+                        clip_name=r2v_models.get("clip"),
+                        video_vae_name=r2v_models.get("video_vae"),
+                        audio_vae_name=r2v_models.get("audio_vae"),
+                        use_turbo_lora=eff_use_turbo_lora,
+                    )
+                    gen_mode = "r2v"
+                else:
+                    ff_local = _first_frame(vshot)
+                    if ff_local:
+                        _set_shot_state(job, i, "uploading")
+                    first_frame_name = upload_image(comfy, ff_local) if ff_local else None
+                    wf = build_video_workflow(
+                        template,
+                        prompt=vshot.get("prompt") or "",
+                        seed=clip_seed,
+                        duration=vshot.get("duration") or 5.0,
+                        width=job["width"],
+                        height=job["height"],
+                        first_frame_name=first_frame_name,
+                        filename_prefix=f"video/{clip_id}",
+                        megapixels=eff_megapixels,
+                        use_turbo_lora=eff_use_turbo_lora,
+                    )
+                    gen_mode = "i2v" if first_frame_name else "t2v"
+                prompt_id = queue_prompt(comfy, wf, CLIENT_ID)
+                listener.register(prompt_id, wf)
+                submitted.append((prompt_id, gen_mode))
+                _set_shot_state(job, i, "queued")
+
+            for i, vshot in enumerate(video_shots):
+                with jobs_lock:
+                    job["current_index"] = i + 1
+                st.update_job(job_id, current_index=i + 1)
+                prompt_id, gen_mode = submitted[i]
+                clip_id, clip_seed = _clip(i)
+                stop_poll = threading.Event()
+
+                def _poll_progress(pid=prompt_id, idx=i, ev=stop_poll):
+                    while not ev.wait(1.0):
+                        snap = listener.snapshot(pid)
+                        if snap and snap.get("stage") not in ("queued", "finished", "error"):
+                            _set_shot_state(job, idx, snap["stage"], step=snap.get("step"),
+                                            steps=snap.get("steps"))
+
+                poller = threading.Thread(target=_poll_progress, daemon=True)
+                poller.start()
+                try:
+                    entry = wait_history(comfy, prompt_id, timeout=max(DEFAULT_TIMEOUT, 1800), poll_interval=3)
+                finally:
+                    stop_poll.set()
+                _set_shot_state(job, i, "downloading", bytes_done=0, bytes_total=0)
+                saved = download_outputs(
+                    comfy,
+                    entry,
+                    VIDEO_DIR,
+                    clip_id,
+                    media_keys=("videos", "gifs", "images"),
+                    overwrite=True,
+                    progress_cb=lambda d, t, idx=i: _set_shot_state(
+                        job, idx, "downloading", bytes_done=d, bytes_total=t),
+                )
+                _finish_shot(i, vshot, saved, gen_mode, clip_seed)
+        except Exception:
+            delete_queued_prompts(comfy, [pid for pid, _m in submitted])
+            raise
+        finally:
+            listener.stop()
 
         with jobs_lock:
             job["status"] = "done"
@@ -1420,6 +1543,20 @@ def compose_worker():
             compose_queue.task_done()
 
 
+_probe_cache = {}
+
+
+def _cached_probe(key, fn, ttl=600.0):
+    """ffmpeg 能力探测每次都要起子进程，结果在进程内缓存 10 分钟。"""
+    hit = _probe_cache.get(key)
+    now = time.time()
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    _probe_cache[key] = (now, val)
+    return val
+
+
 def health():
     active_job = None
     with jobs_lock:
@@ -1431,6 +1568,7 @@ def health():
                     "done": job["done"],
                     "total": job["total"],
                     "current_index": job["current_index"],
+                    "progress": job_progress_view(job) if job.get("shot_states") is not None else None,
                 }
                 break
     tts_cfg = get_tts_config()
@@ -1469,8 +1607,8 @@ def health():
         "h3_megapixels": _resolve_h3_megapixels(None, caps),
         "h3_use_turbo_lora": _resolve_h3_use_turbo_lora(None),
         "ffmpeg": has_ffmpeg(),
-        "nvenc": detect_nvenc(),
-        "subtitle_filter": has_subtitle_filter(),
+        "nvenc": _cached_probe("nvenc", detect_nvenc),
+        "subtitle_filter": _cached_probe("subtitle_filter", has_subtitle_filter),
         "llm_configured": is_llm_configured(),
         "llm_model": get_llm_config()["model"],
         "tts_configured": tts_cfg["configured"],

@@ -26,6 +26,8 @@ import AssetLibraryModal from './components/AssetLibraryModal';
 import DirectorSidebar from './components/DirectorSidebar';
 import QuickReworkBar from './components/QuickReworkBar';
 
+const HEALTH_CACHE_KEY = 'comfy_studio_last_health_v1';
+
 function randomSeed() {
   return Math.floor(Math.random() * 2147483647) + 1;
 }
@@ -131,7 +133,14 @@ export default function App() {
   const [suggestingBgm, setSuggestingBgm] = useState(false);
   const [generatingBgm, setGeneratingBgm] = useState(false);
 
-  const [health, setHealth] = useState(null);
+  const [health, setHealth] = useState(() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem(HEALTH_CACHE_KEY) || 'null');
+      return cached ? { ...cached, _stale: true } : null;
+    } catch {
+      return null;
+    }
+  });
   const [gpuProgress, setGpuProgress] = useState({ text: '显卡队列：空闲', done: 0, total: 1, busy: false });
   const [batchRunning, setBatchRunning] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -536,12 +545,19 @@ export default function App() {
       const r = await fetch('/api/health');
       const h = await r.json();
       setHealth(h);
+      try {
+        localStorage.setItem(HEALTH_CACHE_KEY, JSON.stringify(h));
+      } catch {
+        // ignore quota errors
+      }
       if (!batchRunning) {
         if (h.active_job) {
+          const pg = h.active_job.progress;
           setGpuProgress({
-            text: `后台队列：${h.active_job.done}/${h.active_job.total}`,
+            text: `后台队列：${h.active_job.done}/${h.active_job.total}${pg?.label ? ` · ${pg.label}` : ''}`,
             done: h.active_job.done,
             total: h.active_job.total,
+            pct: pg ? pg.pct : undefined,
             busy: true,
           });
         } else {
@@ -614,10 +630,12 @@ export default function App() {
               if (idx === -1) return card;
               const item = (sj.items || [])[idx];
               if (isVid) {
+                const prog = sj.progress?.shots?.[idx] || null;
                 if (item && card.videoFilename !== item.filename) {
                   changed = true;
                   return {
                     ...card,
+                    videoProgress: null,
                     videoFilename: item.filename,
                     videoDuration: item.duration || card.duration || 5,
                     videoHasAudio: Boolean(item.has_audio),
@@ -630,15 +648,24 @@ export default function App() {
                     sfxMix: null,
                   };
                 }
+                if (sj.status === 'running' && !item && prog) {
+                  const waiting = prog.stage === 'queued' || prog.stage === 'pending';
+                  return { ...card, videoStatus: waiting ? 'queued' : 'running', videoError: '', videoProgress: prog };
+                }
                 if (sj.status === 'running' && idx === Math.max(0, (sj.current_index || 1) - 1) && !item) {
                   return { ...card, videoStatus: 'running', videoError: '' };
                 }
                 if (sj.status === 'queued' && !item) {
-                  return { ...card, videoStatus: 'queued', videoError: '' };
+                  return { ...card, videoStatus: 'queued', videoError: '', videoProgress: null };
                 }
                 if ((sj.status === 'failed' || sj.status === 'interrupted') && !item) {
                   changed = true;
-                  return { ...card, videoStatus: 'error', videoError: sj.error || '视频生成中断或失败' };
+                  return {
+                    ...card,
+                    videoStatus: 'error',
+                    videoProgress: null,
+                    videoError: sj.error || '视频生成中断或失败',
+                  };
                 }
                 return card;
               }
@@ -680,10 +707,12 @@ export default function App() {
 
           const unitLabel = isVid ? '段视频' : '镜';
           if (sj.status === 'running') {
+            const stageLabel = sj.progress?.label ? ` · ${sj.progress.label}` : '';
             setGpuProgress({
-              text: `${isVid ? 'H3 生成' : '生成'}第 ${Math.min(sj.done + 1, sj.total)}/${sj.total} ${unitLabel}`,
+              text: `${isVid ? 'H3 生成' : '生成'}第 ${Math.min(sj.done + 1, sj.total)}/${sj.total} ${unitLabel}${stageLabel}`,
               done: sj.done,
               total: sj.total,
+              pct: sj.progress ? sj.progress.pct : undefined,
               busy: true,
             });
           } else if (sj.status === 'queued') {
@@ -1554,6 +1583,7 @@ export default function App() {
                       videoHasAudio: Boolean(item.has_audio),
                       videoSeed: item.seed ?? nextSeed,
                       videoMode: item.mode || (ff ? 'i2v' : 't2v'),
+                      videoProgress: null,
                       videoVer: (s.videoVer || 0) + 1,
                       useVideo: true,
                       videoStatus: 'ready',
@@ -1587,12 +1617,21 @@ export default function App() {
             setTimeout(() => saveProjectNow(), 50);
             refreshHealth();
           } else {
-            const nextStatus = sj.status === 'queued' ? 'queued' : 'running';
+            const prog = sj.progress?.shots?.[0] || null;
+            const waiting = sj.status === 'queued' || prog?.stage === 'queued' || prog?.stage === 'pending';
+            const nextStatus = waiting ? 'queued' : 'running';
             setShots((prev) =>
-              prev.map((s) =>
-                s.uid === uid && s.videoStatus !== nextStatus ? { ...s, videoStatus: nextStatus } : s
-              )
+              prev.map((s) => (s.uid === uid ? { ...s, videoStatus: nextStatus, videoProgress: prog } : s))
             );
+            if (prog) {
+              setGpuProgress({
+                text: `H3 生成 · ${prog.label}`,
+                done: 0,
+                total: 1,
+                pct: sj.progress.pct,
+                busy: true,
+              });
+            }
           }
         } catch (err) {
           clearInterval(timer);

@@ -689,6 +689,220 @@ class P4DirectorAgent(unittest.TestCase):
         self.assertEqual(ctx.proj["ref_images"][0]["persona"], "冷峻")
 
 
+# ==================== V2.1：渲染/回传流水线 + 实时进度 ====================
+
+class FakeComfy:
+    """最小假 ComfyUI：/prompt 排队、后台串行“渲染”并经 /ws 推送进度、/view 慢速回传视频。"""
+
+    def __init__(self, video_path, render_sec=1.2, download_sec=1.5, steps=4):
+        import base64 as _b64
+        import hashlib as _hl
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.video = open(video_path, "rb").read()
+        self.render_sec, self.download_sec, self.steps = render_sec, download_sec, steps
+        self.submits = {}       # pid -> ts
+        self.view_done = []     # ts
+        self.deleted = []
+        self.history = {}
+        self.queue = []
+        self.ws_clients = []
+        self.lock = threading.Lock()
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):  # noqa: ARG002
+                pass
+
+            def _j(self, obj, code=200):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):  # noqa: N802
+                path = self.path.split("?", 1)[0]
+                if path == "/ws":
+                    key = self.headers.get("Sec-WebSocket-Key", "")
+                    acc = _b64.b64encode(_hl.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+                    self.send_response(101)
+                    self.send_header("Upgrade", "websocket")
+                    self.send_header("Connection", "Upgrade")
+                    self.send_header("Sec-WebSocket-Accept", acc.decode())
+                    self.end_headers()
+                    self.wfile.flush()
+                    with fake.lock:
+                        fake.ws_clients.append(self.wfile)
+                    try:
+                        while self.rfile.read(1):
+                            pass
+                    except Exception:  # noqa: BLE001
+                        pass
+                    with fake.lock:
+                        if self.wfile in fake.ws_clients:
+                            fake.ws_clients.remove(self.wfile)
+                    self.close_connection = True
+                elif path == "/":
+                    self._j({})
+                elif path == "/system_stats":
+                    self._j({"devices": [{"name": "cuda:0 NVIDIA GeForce RTX 4090 : x", "vram_total": 24 * 1024 ** 3}]})
+                elif path.startswith("/object_info/"):
+                    self._j({})
+                elif path.startswith("/history/"):
+                    pid = path.rsplit("/", 1)[-1]
+                    with fake.lock:
+                        h = fake.history.get(pid)
+                    self._j({pid: h} if h else {})
+                elif path == "/view":
+                    body = fake.video
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    n = 8
+                    step = len(body) // n + 1
+                    for k in range(n):
+                        self.wfile.write(body[k * step:(k + 1) * step])
+                        self.wfile.flush()
+                        time.sleep(fake.download_sec / n)
+                    with fake.lock:
+                        fake.view_done.append(time.time())
+                else:
+                    self._j({"error": "nf"}, 404)
+
+            def do_POST(self):  # noqa: N802
+                ln = int(self.headers.get("Content-Length") or 0)
+                data = json.loads(self.rfile.read(ln) or b"{}") if ln else {}
+                path = self.path.split("?", 1)[0]
+                if path == "/prompt":
+                    pid = uuid.uuid4().hex
+                    with fake.lock:
+                        fake.submits[pid] = time.time()
+                        fake.queue.append((pid, data.get("prompt") or {}))
+                    self._j({"prompt_id": pid, "number": len(fake.submits)})
+                elif path == "/queue":
+                    with fake.lock:
+                        fake.deleted += data.get("delete") or []
+                    self._j({})
+                else:
+                    self._j({"name": "x.png"})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self._executor, daemon=True).start()
+
+    def _send(self, obj):
+        payload = json.dumps(obj).encode()
+        n = len(payload)
+        hdr = bytes([0x81, n]) if n < 126 else bytes([0x81, 126]) + n.to_bytes(2, "big")
+        with self.lock:
+            for w in list(self.ws_clients):
+                try:
+                    w.write(hdr + payload)
+                    w.flush()
+                except Exception:  # noqa: BLE001
+                    self.ws_clients.remove(w)
+
+    def _executor(self):
+        from core.comfy_progress import classify_node
+        while True:
+            with self.lock:
+                item = self.queue.pop(0) if self.queue else None
+            if not item:
+                time.sleep(0.05)
+                continue
+            pid, wf = item
+            by_stage = {}
+            for nid, node in wf.items():
+                by_stage.setdefault(classify_node(node.get("class_type")), nid)
+            self._send({"type": "execution_start", "data": {"prompt_id": pid}})
+            for stage in ("loading", "encoding", "sampling", "decoding", "saving"):
+                nid = by_stage.get(stage)
+                if not nid:
+                    continue
+                self._send({"type": "executing", "data": {"node": nid, "prompt_id": pid}})
+                if stage == "sampling":
+                    for k in range(1, self.steps + 1):
+                        time.sleep(self.render_sec / self.steps)
+                        self._send({"type": "progress", "data": {"value": k, "max": self.steps, "prompt_id": pid, "node": nid}})
+            self._send({"type": "executing", "data": {"node": None, "prompt_id": pid}})
+            with self.lock:
+                self.history[pid] = {
+                    "status": {"status_str": "success", "completed": True, "messages": []},
+                    "outputs": {"92": {"images": [{"filename": f"{pid}.mp4", "subfolder": "video", "type": "output"}]}},
+                }
+
+    def close(self):
+        self.httpd.shutdown()
+
+
+class P5PipelineProgress(unittest.TestCase):
+    def test_01_ws_event_classification(self):
+        from core.comfy_progress import ComfyProgressListener, classify_node
+        self.assertEqual(classify_node("UNETLoader"), "loading")
+        self.assertEqual(classify_node("KSamplerAdvanced"), "sampling")
+        self.assertEqual(classify_node("VAEDecodeTiled"), "decoding")
+        self.assertEqual(classify_node("SaveVideo"), "saving")
+        lst = ComfyProgressListener("http://127.0.0.1:1", "cid")
+        lst.register("p", {"3": {"class_type": "KSampler"}, "9": {"class_type": "SaveVideo"}})
+        lst.handle_event({"type": "executing", "data": {"node": "3", "prompt_id": "p"}})
+        lst.handle_event({"type": "progress", "data": {"value": 5, "max": 8, "prompt_id": "p"}})
+        snap = lst.snapshot("p")
+        self.assertEqual((snap["stage"], snap["step"], snap["steps"]), ("sampling", 5, 8))
+        lst.handle_event({"type": "executing", "data": {"node": None, "prompt_id": "p"}})
+        self.assertEqual(lst.snapshot("p")["stage"], "finished")
+
+    def test_02_pipelined_render_and_live_progress(self):
+        clip = os.path.join(TMP, "fake_out.mp4")
+        make_test_mp4(clip, dur=2.0)
+        fake = FakeComfy(clip, render_sec=1.2, download_sec=1.5)
+        try:
+            code, _ = http("POST", "/api/gpu/config", body={"local_comfyui_url": fake.url})
+            self.assertEqual(code, 200)
+            code, p = http("POST", "/api/projects", body={
+                "title": "流水线测试", "mode": "video",
+                "shots": [{"uid": f"shot_p{i}", "prompt": "Wide shot of a hutong", "duration": 5} for i in range(3)],
+            })
+            pid = p["project"]["id"]
+            code, res = http("POST", "/api/generate-video", body={
+                "project_id": pid, "provider": "local",
+                "shots": [{"uid": f"shot_p{i}", "prompt": "Wide shot of a hutong", "duration": 5} for i in range(3)],
+            })
+            self.assertEqual(code, 202, res)
+            labels, pcts = set(), []
+            deadline = time.time() + 60
+            st = {}
+            while time.time() < deadline:
+                code, st = http("GET", f"/api/status/{res['job_id']}")
+                if st.get("progress"):
+                    pcts.append(st["progress"]["pct"])
+                    for v in st["progress"]["shots"]:
+                        labels.add(v["label"])
+                if st["status"] in ("done", "failed", "interrupted"):
+                    break
+                time.sleep(0.15)
+            self.assertEqual(st["status"], "done", st.get("error"))
+            self.assertEqual(st["done"], 3)
+            # 流水线：3 个 prompt 都在第 1 镜回传完成之前就已提交给 ComfyUI
+            self.assertEqual(len(fake.submits), 3)
+            self.assertLess(max(fake.submits.values()), min(fake.view_done))
+            self.assertTrue(any(lbl.startswith("采样 ") and lbl.endswith("/4 步") for lbl in labels), labels)
+            self.assertTrue(any(lbl.startswith("回传视频 ") for lbl in labels), labels)
+            self.assertEqual(pcts, sorted(pcts), "总进度不应倒退")
+            code, got = http("GET", f"/api/projects/{pid}")
+            self.assertTrue(all(s.get("videoFilename") for s in got["project"]["shots"]))
+            code, h = http("GET", "/api/health")
+            self.assertEqual(code, 200)
+        finally:
+            http("POST", "/api/gpu/config", body={"local_comfyui_url": "http://127.0.0.1:9"})
+            fake.close()
+
+
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     suite = unittest.TestSuite()
     for case in TEST_CASES:
@@ -696,7 +910,7 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     return suite
 
 
-TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent]
+TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent, P5PipelineProgress]
 
 
 if __name__ == "__main__":
