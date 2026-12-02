@@ -458,7 +458,9 @@ function ActorForm({
           </button>
           <span className="text-xs font-semibold text-slate-100">{form.id ? `编辑：${form.name || '演员'}` : '新建演员'}</span>
         </div>
-        <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-0.5">
+        <div className="flex items-center gap-2">
+          <span className="text-[10.5px] text-slate-500">素材来源</span>
+          <div role="tablist" className="flex items-center gap-3 border-b border-slate-800">
           {[
             ...(aiAvailable ? [{ v: 'ai', label: 'AI 生成（推荐）', Icon: Wand2 }] : []),
             { v: 'video', label: '从影视片段提取', Icon: Film },
@@ -467,15 +469,20 @@ function ActorForm({
             <button
               key={v}
               type="button"
+              role="tab"
+              aria-selected={source === v}
               onClick={() => setSource(v)}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] cursor-pointer ${
-                source === v ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+              className={`-mb-px inline-flex items-center gap-1 border-b-2 px-0.5 pb-1 text-[11px] cursor-pointer ${
+                source === v
+                  ? 'border-blue-400 text-blue-200'
+                  : 'border-transparent text-slate-500 hover:text-slate-300'
               }`}
             >
               <Icon className="w-3 h-3" />
               <span>{label}</span>
             </button>
           ))}
+          </div>
         </div>
       </div>
 
