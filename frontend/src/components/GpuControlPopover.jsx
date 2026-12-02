@@ -37,6 +37,7 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
   const [uuid, setUuid] = useState('');
   const [localUrl, setLocalUrl] = useState('');
   const [idleMin, setIdleMin] = useState(15);
+  const [autoOff, setAutoOff] = useState(true);
   const rootRef = useRef(null);
   const lastEventIdRef = useRef(null);
   const formInitRef = useRef(false);
@@ -75,6 +76,7 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
       setUuid(c.autodlProInstanceUuid || '');
       setLocalUrl(c.localComfyuiUrl || '');
       setIdleMin(Math.max(1, Math.round((c.idleTimeoutSec || 900) / 60)));
+      setAutoOff(c.autoShutdownEnabled !== false);
       setToken(c.autodlApiToken || '');
     }
   }, [status, pushToast]);
@@ -130,6 +132,7 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
         autodl_mode: mode,
         local_comfyui_url: localUrl.trim(),
         idle_timeout_sec: Math.max(60, Math.round(Number(idleMin) || 15) * 60),
+        auto_shutdown_enabled: autoOff,
       };
       if (mode === 'manual_ssh' && sshCmd.trim()) body.ssh_command = sshCmd.trim();
       if (mode === 'pro_api') {
@@ -166,7 +169,9 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
     : booting
     ? '⏳ 正在唤醒云端 4090…'
     : onCloud
-    ? `⚡ 云端 ${shortGpuName(gpu.gpuName, '4090')} · ${res}${remaining != null ? ` · ${fmtCountdown(remaining)} 后关机` : ''}`
+    ? `⚡ 云端 ${shortGpuName(gpu.gpuName, '4090')} · ${res}${
+        gpu.autoShutdownEnabled === false ? ' · 不自动关机' : remaining != null ? ` · ${fmtCountdown(remaining)} 后关机` : ''
+      }`
     : comfyOk
     ? `🏠 本地 ${shortGpuName(gpu.gpuName || health?.gpu_name, '3060')} · ${res}`
     : '🏠 本地 ComfyUI 离线';
@@ -269,16 +274,20 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
             <div className="flex items-center gap-2 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-2">
               <Timer className="w-3.5 h-3.5 text-violet-300" />
               <span className="text-[11px] text-violet-100 tabular-nums flex-1">
-                空闲 {fmtCountdown(remaining)} 后自动关机
+                {gpu.autoShutdownEnabled === false
+                  ? '已关闭自动关机，用完记得手动关机'
+                  : `空闲 ${fmtCountdown(remaining)} 后自动关机`}
               </span>
-              <button
-                type="button"
-                disabled={Boolean(busy)}
-                onClick={() => run('extend', () => postGpu('extend-idle', { add_seconds: 900 }))}
-                className="rounded-md border border-violet-400/40 bg-violet-500/20 hover:bg-violet-500/30 px-2 py-1 text-[11px] text-violet-100 cursor-pointer"
-              >
-                +15分钟
-              </button>
+              {gpu.autoShutdownEnabled === false ? null : (
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => run('extend', () => postGpu('extend-idle', { add_seconds: 900 }))}
+                  className="rounded-md border border-violet-400/40 bg-violet-500/20 hover:bg-violet-500/30 px-2 py-1 text-[11px] text-violet-100 cursor-pointer"
+                >
+                  +15分钟
+                </button>
+              )}
               <button
                 type="button"
                 disabled={Boolean(busy)}
@@ -366,6 +375,10 @@ export default function GpuControlPopover({ health, gpuProgress, onRefreshHealth
                 分钟
               </label>
             </div>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={autoOff} onChange={(e) => setAutoOff(e.target.checked)} />
+              <span>闲置自动关机（关掉后只能手动关机，适合开发阶段）</span>
+            </label>
             <button
               type="button"
               disabled={Boolean(busy)}

@@ -3280,6 +3280,7 @@ def main(argv=None):
         tick_sec=float(os.environ.get("GPU_WATCHDOG_TICK_SEC") or 15.0),
     )
     gpu_mgr.start_watchdog()
+    gpu_mgr.resume_after_restart()
 
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=cloud_worker, daemon=True).start()

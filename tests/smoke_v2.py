@@ -378,6 +378,42 @@ class P2GpuManager(unittest.TestCase):
         self.assertEqual(minutes, 16)
         self.assertAlmostEqual(rmb, 0.65, delta=0.02)
 
+    def test_05_auto_shutdown_disabled_never_shuts_down(self):
+        rec = _Recorder()
+        rec.settings.update({"idle_timeout_sec": "1", "auto_shutdown_enabled": "0",
+                             "autodl_ssh_host": "connect.nmb1.seetacloud.com", "autodl_ssh_port": "16328"})
+        mgr = self._mgr(rec)
+        self.assertTrue(mgr.ensure_autodl_online(timeout=5))
+        self.assertIsNone(mgr.idle_remaining_sec())
+        mgr.start_watchdog()
+        time.sleep(1.8)
+        mgr.stop_watchdog()
+        self.assertEqual(mgr.power_state, "online")
+        self.assertFalse(any(any("shutdown" in part for part in c) for c in rec.runs))
+        self.assertFalse(mgr.status()["autoShutdownEnabled"])
+
+    def test_06_resume_after_restart_reattaches_without_shutdown(self):
+        rec = _Recorder()
+        rec.settings.update({"autodl_last_online": "1", "autodl_runtime_ssh": "root@connect.nmb1.seetacloud.com:16328",
+                             "idle_timeout_sec": "900"})
+        mgr = self._mgr(rec)
+        self.assertEqual(mgr.power_state, "off")
+        self.assertTrue(mgr.resume_after_restart(async_=False))
+        self.assertEqual(mgr.power_state, "online")
+        self.assertEqual(mgr.get_comfyui_url(), "http://127.0.0.1:18188")
+        self.assertGreater(mgr.idle_remaining_sec(), 890)  # 计时从接管时刻重新开始
+        self.assertFalse(any(any("shutdown" in part for part in c) for c in rec.runs))
+        self.assertIn("16328", rec.popens[-1].cmd)
+        # SSH 连不上：标记为关机，不报错、不发关机指令
+        rec2 = _Recorder()
+        rec2.settings.update({"autodl_last_online": "1", "autodl_runtime_ssh": "root@gone.example.com:1"})
+        rec2.runner = lambda cmd, timeout=60: (255, "", "refused")
+        mgr2 = self._mgr(rec2)
+        mgr2.resume_after_restart(async_=False)
+        self.assertEqual(mgr2.power_state, "off")
+        self.assertEqual(rec2.settings["autodl_last_online"], "0")
+        self.assertIn("未能重新接管", mgr2.last_event["text"])
+
     def test_04_http_gpu_api(self):
         code, st = http("GET", "/api/gpu/status")
         self.assertEqual(code, 200, st)

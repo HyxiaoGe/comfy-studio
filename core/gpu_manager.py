@@ -36,6 +36,7 @@ SETTING_KEYS = (
     "autodl_ssh_user",
     "autodl_remote_start_cmd",
     "idle_timeout_sec",
+    "auto_shutdown_enabled",
     "autodl_hourly_rmb",
     "est_min_per_shot_4090",
     "est_min_per_shot_3060",
@@ -160,11 +161,7 @@ class GpuManager:
         self._watchdog_thread = None
         self._stop = threading.Event()
 
-        if str(self._get("autodl_last_online", "") or "") == "1":
-            self._log_event(
-                "warn",
-                "检测到上次服务退出时云端 4090 可能仍在运行，请在 AutoDL 控制台确认是否已关机，避免持续计费",
-            )
+        self._resume_pending = str(self._get("autodl_last_online", "") or "") == "1"
 
     # -------------------- 配置 --------------------
 
@@ -190,6 +187,11 @@ class GpuManager:
             return float(self.setting(key, default))
         except (TypeError, ValueError):
             return float(default)
+
+    @property
+    def auto_shutdown_enabled(self):
+        """开发阶段可关闭：看门狗只计时不关机，只有手动「立即关机」才会关。"""
+        return str(self.setting("auto_shutdown_enabled", "1")).strip().lower() not in ("0", "false", "no", "off")
 
     @property
     def idle_timeout_sec(self):
@@ -231,6 +233,7 @@ class GpuManager:
             "autodlSshUser": self.setting("autodl_ssh_user", "root") or "root",
             "autodlRemoteStartCmd": self.setting("autodl_remote_start_cmd", DEFAULT_REMOTE_START_CMD),
             "idleTimeoutSec": int(self.idle_timeout_sec),
+            "autoShutdownEnabled": self.auto_shutdown_enabled,
             "autodlHourlyRmb": self._float_setting("autodl_hourly_rmb", 2.44),
         }
 
@@ -253,6 +256,8 @@ class GpuManager:
             except (TypeError, ValueError) as e:
                 raise ValueError("idle_timeout_sec 必须是秒数") from e
             data["idle_timeout_sec"] = max(1, min(24 * 3600, val))
+        if "auto_shutdown_enabled" in data:
+            data["auto_shutdown_enabled"] = "1" if data["auto_shutdown_enabled"] in (True, 1, "1", "true", "on") else "0"
         if "local_comfyui_url" in data:
             url = str(data["local_comfyui_url"] or "").strip().rstrip("/")
             if url and not re.match(r"^https?://", url):
@@ -312,7 +317,7 @@ class GpuManager:
 
     def idle_remaining_sec(self):
         with self._lock:
-            if self.power_state != "online":
+            if self.power_state != "online" or not self.auto_shutdown_enabled:
                 return None
             return max(0, int(round(self.idle_timeout_sec - (time.time() - self.last_active_ts))))
 
@@ -354,7 +359,7 @@ class GpuManager:
                 self._start_tunnel(host, port, user)
             except Exception as e:  # noqa: BLE001
                 self._log_event("error", f"隧道重连失败：{e}（云端仍在计费，空闲到点后仍会自动关机）")
-        if not busy and idle_for >= self.idle_timeout_sec:
+        if not busy and idle_for >= self.idle_timeout_sec and self.auto_shutdown_enabled:
             mins = max(1, int(round(self.idle_timeout_sec / 60.0)))
             self.shutdown_cloud(
                 reason="idle",
@@ -569,6 +574,7 @@ class GpuManager:
                 self.last_active_ts = time.time()
                 self.boot_error = ""
             self._set("autodl_last_online", "1")
+            self._set("autodl_runtime_ssh", f"{user}@{host}:{port}")
             self._notify_endpoint()
             self._log_event("success", "云端 4090 已上线，已切流到 AutoDL（1344×768 原生高清）")
             return True
@@ -589,6 +595,60 @@ class GpuManager:
             return False
         finally:
             self._boot_done.set()
+
+    def resume_after_restart(self, async_=True):
+        """
+        服务重启后重新接管仍在运行的云端实例：只探测 + 重建隧道，绝不开机或关机。
+        闲置计时从接管时刻重新开始，避免重启前的闲置时长导致立刻关机。
+        """
+        if not self._resume_pending:
+            return False
+        self._resume_pending = False
+        saved = str(self._get("autodl_runtime_ssh", "") or "")
+        m = re.match(r"^([\w.-]+)@([\w.-]+):(\d+)$", saved)
+        if m:
+            with self._lock:
+                self.runtime_user, self.runtime_host, self.runtime_port = m.group(1), m.group(2), int(m.group(3))
+        host, port, user = self.ssh_target()
+        if not host or not port:
+            self._set("autodl_last_online", "0")
+            return False
+        with self._lock:
+            if self.power_state != "off":
+                return False
+            self.power_state = "booting"
+            self._boot_done.clear()
+
+        def _do():
+            try:
+                code, _o, _e = self._run(self._ssh_base(host, port, user, connect_timeout=10) + ["echo ok"], 30)
+                if code != 0:
+                    raise RuntimeError("SSH 连不上（实例可能已关机或已释放）")
+                self._remote_start_comfy(host, port, user)
+                self._start_tunnel(host, port, user)
+                with self._lock:
+                    self.power_state = "online"
+                    self.active_target = "autodl"
+                    self.last_active_ts = time.time()
+                self._notify_endpoint()
+                self._log_event("success", "服务重启后已重新接管仍在运行的云端 4090（闲置计时已重新开始）")
+            except Exception as e:  # noqa: BLE001
+                self._stop_tunnel()
+                with self._lock:
+                    self.power_state = "off"
+                    self.active_target = "local"
+                    self.runtime_host, self.runtime_port = "", 0
+                self._set("autodl_last_online", "0")
+                self._notify_endpoint()
+                self._log_event("warn", f"上次在线的云端 4090 未能重新接管：{e}。如实例仍在运行请到 AutoDL 控制台确认")
+            finally:
+                self._boot_done.set()
+
+        if async_:
+            threading.Thread(target=_do, name="autodl-resume", daemon=True).start()
+        else:
+            _do()
+        return True
 
     def _start_boot_async(self):
         with self._lock:
@@ -710,6 +770,7 @@ class GpuManager:
             "h3Megapixels": caps.get("h3_megapixels"),
             "idleTimeoutSec": int(self.idle_timeout_sec),
             "idleRemainingSec": self.idle_remaining_sec(),
+            "autoShutdownEnabled": self.auto_shutdown_enabled,
             "autodlMode": self.autodl_mode(),
             "autodlConfigured": self.autodl_configured(),
             "sshCommandHint": self.ssh_command_hint(),
