@@ -627,6 +627,7 @@ export default function App() {
                     useVideo: true,
                     videoStatus: 'ready',
                     videoError: '',
+                    sfxMix: null,
                   };
                 }
                 if (sj.status === 'running' && idx === Math.max(0, (sj.current_index || 1) - 1) && !item) {
@@ -741,7 +742,9 @@ export default function App() {
             applyProjectRecord(data.project);
             await restoreCompositionForProject(data.project.id);
             const projShots = data.project.shots || [];
-            const hasContent = projShots.some((s) => (s.prompt || '').trim() || (s.narration || '').trim());
+            const hasContent = projShots.some(
+              (s) => (s.prompt || '').trim() || (s.narration || '').trim() || (s.sceneZh || '').trim()
+            );
             const hasReady = projShots.some((s) => Boolean(s.filename || s.videoFilename));
             const resolvedStep = initRoute.step || (hasReady || hasContent ? 2 : 1);
             setActiveView('studio');
@@ -1327,7 +1330,13 @@ export default function App() {
 
     if (mode === 'video') {
       const needVideos = latestShots.some(
-        (s) => (s.prompt.trim().length > 0 || Boolean(s.filename)) && (!onlyMissingImages || !s.videoFilename)
+        (s) =>
+          (s.prompt.trim().length > 0 ||
+            (s.videoPrompt || '').trim().length > 0 ||
+            (s.dialogue || '').trim().length > 0 ||
+            (s.promptDirty && (s.sceneZh || '').trim().length > 0) ||
+            Boolean(s.filename)) &&
+          (!onlyMissingImages || !s.videoFilename)
       );
       if (needVideos) {
         await handleRunVideoBatch({ onlyMissing: onlyMissingImages, overrideShots: latestShots });
@@ -1336,7 +1345,9 @@ export default function App() {
     }
 
     const needImages = latestShots.some(
-      (s) => s.prompt.trim().length > 0 && (!onlyMissingImages || !s.filename)
+      (s) =>
+        (s.prompt.trim().length > 0 || (s.promptDirty && (s.sceneZh || '').trim().length > 0)) &&
+        (!onlyMissingImages || !s.filename)
     );
     if (needImages) {
       await handleRunBatch({ onlyMissing: onlyMissingImages, overrideShots: latestShots });
@@ -1547,6 +1558,7 @@ export default function App() {
                       useVideo: true,
                       videoStatus: 'ready',
                       videoError: '',
+                      sfxMix: null,
                     }
                   : s
               )
@@ -1724,7 +1736,9 @@ export default function App() {
         await restoreCompositionForProject(data.project.id);
       }
       const projShots = data.project.shots || [];
-      const hasAnyContent = projShots.some((s) => (s.prompt || '').trim() || (s.narration || '').trim());
+      const hasAnyContent = projShots.some(
+        (s) => (s.prompt || '').trim() || (s.narration || '').trim() || (s.sceneZh || '').trim()
+      );
       const hasAnyReady = projShots.some((s) => Boolean(s.filename || s.videoFilename));
       const targetStep = preferredStep || (hasAnyReady || hasAnyContent ? 2 : 1);
       setActiveView('studio');
@@ -2076,10 +2090,12 @@ export default function App() {
   const toggleActorInProject = async (actor) => {
     if (!actor) return;
     const curRefs = stateRef.current.refImages || [];
-    const mounted = curRefs.some((r) => r.actorId === actor.id);
+    const matchActor = (r) =>
+      r.actorId === actor.id || Boolean(actor.imageFilename && r.filename === actor.imageFilename);
+    const mounted = curRefs.some(matchActor);
     let nextRefs;
     if (mounted) {
-      nextRefs = curRefs.filter((r) => r.actorId !== actor.id);
+      nextRefs = curRefs.filter((r) => !matchActor(r));
     } else {
       if (curRefs.length >= 5) {
         pushToast('当前项目最多挂载 5 位演员', 'info');

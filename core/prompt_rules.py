@@ -48,12 +48,19 @@ def sanitize_audio_clause(video_prompt):
 def fix_crepe(text, scene_zh=""):
     """非摊位场景（中文画面里不含 摊/铁板/街边/路边）时，把 crepe 改写为 jianbing，去掉 griddle / street stall。"""
     t = text or ""
-    if not t or STALL_SCENE_ZH_RE.search(scene_zh or ""):
+    hint = (scene_zh or "").strip()
+    if not t or STALL_SCENE_ZH_RE.search(hint):
         return t
-    t = re.sub(r"\b(?:jianbing\s+)?crepes?\b", JIANBING_EN, t, flags=re.I)
-    t = re.sub(r"\b(?:sizzling\s+|hot\s+|iron\s+)?griddles?\b", "plate", t, flags=re.I)
-    t = re.sub(r"\b(?:street|food|vendor|roadside|snack)\s+(?:stalls?|carts?)\b", "wooden table", t, flags=re.I)
-    t = re.sub(r"\bstalls?\b", "table", t, flags=re.I)
+    if not hint:
+        # 旧项目或纯英文手改且无中文上下文时：若英文已明确写了 griddle / street stall 则保留摊位设定，否则仅替换 crepe
+        if re.search(r"\bgriddles?\b|\bstreet\s+stalls?\b", t, flags=re.I):
+            return t
+        t = re.sub(r"\b(?:jianbing\s+)?crepes?\b", JIANBING_EN, t, flags=re.I)
+    else:
+        t = re.sub(r"\b(?:jianbing\s+)?crepes?\b", JIANBING_EN, t, flags=re.I)
+        t = re.sub(r"\b(?:sizzling\s+|hot\s+|iron\s+)?griddles?\b", "plate", t, flags=re.I)
+        t = re.sub(r"\b(?:street|food|vendor|roadside|snack)\s+(?:stalls?|carts?)\b", "wooden table", t, flags=re.I)
+        t = re.sub(r"\bstalls?\b", "table", t, flags=re.I)
     t = re.sub(r"(?:crispy\s+golden\s+)+(Beijing\s+jianbing)", r"crispy golden \1", t, flags=re.I)
     t = re.sub(r"\b(Beijing jianbing)(?:\s+jianbing)+\b", r"\1", t, flags=re.I)
     t = re.sub(r"\b(?:a|an)\s+(crispy golden Beijing jianbing)", r"a \1", t, flags=re.I)
@@ -171,11 +178,13 @@ def enforce_h3_rules(shot, ref_slots=None):
     """对单镜英文提示词做最终确定性净化，返回新 dict（附带 warnings 列表）。"""
     s = dict(shot or {})
     scene_zh = str(s.get("scene_zh") or s.get("sceneZh") or "")
+    narr = str(s.get("narration") or "")
+    scene_hint = f"{scene_zh} {narr}".strip()
     warnings = []
     prompt = replace_names_with_slots(str(s.get("prompt") or ""), ref_slots)
     vprompt = replace_names_with_slots(str(s.get("video_prompt") or s.get("videoPrompt") or ""), ref_slots)
-    new_prompt = fix_crepe(prompt, scene_zh)
-    new_vprompt = fix_crepe(vprompt, scene_zh)
+    new_prompt = fix_crepe(prompt, scene_hint)
+    new_vprompt = fix_crepe(vprompt, scene_hint)
     if new_prompt != prompt or new_vprompt != vprompt:
         warnings.append("已将非摊位场景的 crepe/griddle/stall 改写为 jianbing / table")
     cleaned_vp = sanitize_audio_clause(new_vprompt)

@@ -643,7 +643,9 @@ export default function StepOneScript({
             {actors.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {actors.map((a) => {
-                  const mounted = refImages.some((r) => r.actorId === a.id);
+                  const mounted = refImages.some(
+                    (r) => r.actorId === a.id || (a.imageFilename && r.filename === a.imageFilename)
+                  );
                   const disabled = !a.imageUrl || (!mounted && refImages.length >= 5);
                   return (
                     <button

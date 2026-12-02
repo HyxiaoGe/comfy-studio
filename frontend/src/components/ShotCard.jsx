@@ -262,7 +262,7 @@ export default function ShotCard({
             {shot.narration?.trim() ? (
               <p className="line-clamp-2">{shot.narration}</p>
             ) : (
-              <p className="text-slate-500 text-xs line-clamp-2">{shot.prompt || '暂无描述'}</p>
+              <p className="text-slate-500 text-xs line-clamp-2">{shot.sceneZh || shot.prompt || '暂无描述'}</p>
             )}
           </div>
 

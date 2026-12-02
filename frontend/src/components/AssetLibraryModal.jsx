@@ -692,7 +692,9 @@ export default function AssetLibraryModal({
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                 {actors.map((a) => {
-                  const mounted = mountedIds.has(a.id);
+                  const mounted =
+                    mountedIds.has(a.id) ||
+                    Boolean(a.imageFilename && refImages.some((r) => r.filename === a.imageFilename));
                   const full = !mounted && refImages.length >= 5;
                   return (
                     <div

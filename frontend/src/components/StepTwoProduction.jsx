@@ -103,7 +103,8 @@ export default function StepTwoProduction({
     (s) =>
       (s.prompt || '').trim().length > 0 ||
       (s.videoPrompt || '').trim().length > 0 ||
-      (s.dialogue || '').trim().length > 0
+      (s.dialogue || '').trim().length > 0 ||
+      (s.sceneZh || '').trim().length > 0
   );
   const narrShots = shots.filter((s) => (s.narration || '').trim().length > 0);
   const ttsTargetShots = shots.filter((s) => needsTts(s, h3NativeSpeech));

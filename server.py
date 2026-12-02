@@ -54,6 +54,7 @@ from core.comfy_client import (  # noqa: E402
     wait_history,
 )
 from core.director_agent import DirectorAgent, default_tool_llm, get_agent_llm_config  # noqa: E402
+from core.prompt_rules import enforce_h3_rules  # noqa: E402
 from core.ffmpeg_composer import (  # noqa: E402
     DEFAULT_DURATION,
     DEFAULT_FPS,
@@ -1196,6 +1197,7 @@ def run_job(job_id):
                         "useVideo": True,
                         "videoStatus": "ready",
                         "videoError": "",
+                        "sfxMix": None,
                     },
                 )
 
@@ -1579,9 +1581,12 @@ class AgentContext:
                 "first_frame_filename": "" if provider == "local_r2v" else (sh.get("filename") or ""),
                 "prompt_dirty": bool(sh.get("promptDirty")),
                 "scene_zh": sh.get("sceneZh") or "",
+                "narration": sh.get("narration") or "",
             })
         payload, _compiled = compile_dirty_shots(payload, proj.get("prefix") or "", refs,
                                                  dm if dm != "narration" else "dialogue_en", project_id=pid)
+        ref_slots = [{"slot": i + 1, "name": r.get("name")} for i, r in enumerate(refs) if isinstance(r, dict)]
+        payload = [dict(s, **enforce_h3_rules(s, ref_slots)) for s in payload]
         base_seed = int(proj.get("seed") or DEFAULT_SEED)
         seed = (base_seed + int(time.time())) % 2147483000 + 1
         job = new_video_job(
@@ -3013,6 +3018,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 self._json({"error": f"自动编译英文提示词失败：{e}（可在「高级」面板手动修改英文后重试）"}, 502)
                 return
+
+        ref_slots = [{"slot": i + 1, "name": r.get("name")} for i, r in enumerate(ref_images) if isinstance(r, dict)]
+        cleaned_shots = [dict(s, **enforce_h3_rules(s, ref_slots)) for s in cleaned_shots]
 
         seed = data.get("seed")
         if not isinstance(seed, int) or isinstance(seed, bool):

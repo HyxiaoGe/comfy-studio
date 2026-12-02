@@ -392,11 +392,22 @@ class DirectorAgent:
         proj = self._project(project_id)
         ids = [str(x) for x in (args.get("actor_ids") or []) if str(x).strip()]
         by_id = {a["id"]: a for a in (self.ctx.list_actors() or [])}
+        by_img = {a.get("imageFilename"): a["id"] for a in by_id.values() if a.get("imageFilename")}
         missing = [i for i in ids if i not in by_id]
         if missing:
             raise ToolError(f"演员库里没有：{'、'.join(missing)}")
         cur = list(proj.get("ref_images") or [])
-        kept = [r for r in cur if not r.get("actorId") or r.get("actorId") in ids]
+        kept = []
+        for r in cur:
+            eff_aid = r.get("actorId") or by_img.get(r.get("filename"))
+            if not eff_aid:
+                kept.append(r)
+            elif eff_aid in ids:
+                nr = dict(r)
+                nr["actorId"] = eff_aid
+                if not nr.get("persona") and by_id.get(eff_aid, {}).get("persona"):
+                    nr["persona"] = by_id[eff_aid]["persona"]
+                kept.append(nr)
         have = {r.get("actorId") for r in kept}
         for aid in ids:
             if aid in have:

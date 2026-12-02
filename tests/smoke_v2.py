@@ -419,6 +419,11 @@ class P3PromptCompiler(unittest.TestCase):
                               "duration": 5}, [{"slot": 3, "name": "图库"}, {"slot": 4, "name": "叮叮叔"}])
         self.assertEqual(r["dialogue"], "[Character 3] -> [Character 4]: What is it Tio?")
         self.assertEqual(r["prompt"], "[Character 3] eats")
+        # 旧项目无 sceneZh 但英文明确写了 griddle / street stall 时，不误伤原摊位设定
+        legacy_stall = enforce_h3_rules({"prompt": "Wide shot at a Beijing street stall with iron griddle",
+                                         "video_prompt": "Audio: sizzling, no speech"})
+        self.assertIn("street stall", legacy_stall["prompt"])
+        self.assertEqual(legacy_stall["video_prompt"], "Audio: sizzling")
 
     def test_02_legacy_project_loads(self):
         code, p = http("POST", "/api/projects", body={
@@ -672,6 +677,16 @@ class P4DirectorAgent(unittest.TestCase):
         self.assertEqual(code, 200)
         code, msgs = http("GET", f"/api/agent/messages?project_id={pid}")
         self.assertEqual(msgs["messages"], [])
+
+    def test_07_legacy_actor_dedup_on_select(self):
+        ctx = _FakeCtx()
+        # _FakeCtx.proj["ref_images"] 里已有旧版无 actorId 的 {"name": "老白", "filename": "a.png"}
+        agent = self._agent(ctx)
+        res = agent._tool_select_project_actors("p1", {"actor_ids": ["actor_laobai"]}, {"project_updated": False})
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(ctx.proj["ref_images"]), 1)
+        self.assertEqual(ctx.proj["ref_images"][0]["actorId"], "actor_laobai")
+        self.assertEqual(ctx.proj["ref_images"][0]["persona"], "冷峻")
 
 
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
