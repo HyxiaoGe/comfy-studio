@@ -52,6 +52,11 @@ export default function StepTwoProduction({
   onChangeNarration,
   onChangeMotion,
   onChangeDuration,
+  onChangeSceneZh,
+  onCompileShot,
+  compilingUids = [],
+  llmConfigured = false,
+  renderShotFooter,
   onMoveUp,
   onMoveDown,
   onDuplicate,
@@ -471,6 +476,12 @@ export default function StepTwoProduction({
             onChangeNarration={(val) => onChangeNarration(shot.uid, val)}
             onChangeMotion={(val) => onChangeMotion(shot.uid, val)}
             onChangeDuration={(val) => onChangeDuration(shot.uid, val)}
+            onChangeSceneZh={(val) => onChangeSceneZh?.(shot.uid, val)}
+            onRecompile={onCompileShot ? () => onCompileShot(shot.uid, 'compile') : null}
+            onExtractZh={onCompileShot ? () => onCompileShot(shot.uid, 'extract_zh') : null}
+            compiling={compilingUids.includes(shot.uid)}
+            llmConfigured={llmConfigured}
+            footer={renderShotFooter && viewMode !== 'grid' ? renderShotFooter(shot, idx) : null}
             onMoveUp={() => onMoveUp(idx)}
             onMoveDown={() => onMoveDown(idx)}
             onDuplicate={() => onDuplicate(idx, shot)}

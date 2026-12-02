@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  Captions,
-  ChevronDown,
   Cloud,
   Copy,
   Download,
@@ -26,11 +24,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { DURATION_OPTIONS, MOTION_OPTIONS } from '../data/presets';
-import AutoGrowTextarea from './ui/AutoGrowTextarea';
-import PromptTagsField from './ui/PromptTagsField';
 import SelectDropdown from './ui/SelectDropdown';
 import SegmentedControl from './ui/SegmentedControl';
 import ShotVideo from './ui/ShotVideo';
+import ShotZhEditor from './ShotZhEditor';
 
 const MOTION_ICONS = {
   ZoomIn,
@@ -72,6 +69,12 @@ export default function ShotCard({
   onChangeNarration,
   onChangeMotion,
   onChangeDuration,
+  onChangeSceneZh,
+  onRecompile,
+  onExtractZh,
+  compiling = false,
+  llmConfigured = false,
+  footer = null,
   onMoveUp,
   onMoveDown,
   onDuplicate,
@@ -88,8 +91,6 @@ export default function ShotCard({
   const imgInputRef = useRef(null);
   const audioRef = useRef(null);
   const [playingAudio, setPlayingAudio] = useState(false);
-  const [promptExpanded, setPromptExpanded] = useState(false);
-  const [videoPromptExpanded, setVideoPromptExpanded] = useState(false);
   const cleanNarr = (shot.narration || '').trim();
   const [debouncedNarr, setDebouncedNarr] = useState(cleanNarr);
 
@@ -501,47 +502,32 @@ export default function ShotCard({
           </div>
         </div>
 
-        {/* Optional Native Character Dialogue (H3 Ref2VA Voice Cloning & Lip-Sync) */}
-        {onChangeDialogue &&
-        (Boolean((shot.dialogue || '').trim()) ||
-          (mode === 'video' && (dialogueMode !== 'narration' || boundVoiceCount > 0))) ? (
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-2.5 space-y-1.5 focus-within:border-emerald-400 transition-colors">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                <Mic className="w-3.5 h-3.5 text-emerald-400" />
-                <span>角色原声口型台词（H3 Ref2VA 原声直出）</span>
-              </span>
-              <span className="text-[10px] text-emerald-300/80">
-                {boundVoiceCount > 0 ? `已绑 ${boundVoiceCount} 角色原声` : '原生口型对白'}
-              </span>
-            </div>
-            <AutoGrowTextarea
-              minHeight={38}
-              value={shot.dialogue || ''}
-              onChange={(e) => onChangeDialogue(e.target.value)}
-              placeholder={`填写本镜开口台词，如：[Character 1]: Jesse, look at the batter!（留空则本镜仅保留环境音与表情）`}
-              className="w-full bg-transparent text-[13px] text-emerald-50 placeholder-slate-500 focus:outline-none leading-relaxed"
-            />
-          </div>
-        ) : null}
-
-        {/* Primary: Chinese Narration + TTS Audition */}
-        <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/20 p-2.5 space-y-2 focus-within:border-indigo-400 transition-colors">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-300">
-              <Captions className="w-3.5 h-3.5" />
-              <span>
-                {(shot.dialogue || '').trim() && mode === 'video'
-                  ? '中文字幕文案（随原声烧录底部字幕）'
-                  : '中文旁白 / 字幕文案'}
-              </span>
+        <ShotZhEditor
+          shot={shot}
+          refImages={refImages}
+          dialogueMode={
+            dialogueMode === 'narration' && mode === 'video' && boundVoiceCount > 0 ? 'dialogue_en' : dialogueMode
+          }
+          isVideoMode={mode === 'video'}
+          showTiming={false}
+          llmConfigured={llmConfigured}
+          compiling={compiling}
+          videoPromptEnabled={Boolean(videoWorkflowLoaded || cloudVideoConfigured)}
+          onChangeSceneZh={onChangeSceneZh}
+          onChangeDialogue={onChangeDialogue}
+          onChangeNarration={onChangeNarration}
+          onChangeDuration={onChangeDuration}
+          onChangePrompt={onChangePrompt}
+          onChangeVideoPrompt={onChangeVideoPrompt}
+          onRecompile={onRecompile}
+          onExtractZh={onExtractZh}
+          narrationAddon={
+            <div className="flex items-center gap-1.5">
               {(shot.dialogue || '').trim() && mode === 'video' && !shot.ttsFilename ? (
-                <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.2 text-[10px] font-normal text-emerald-300">
+                <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.2 text-[10px] text-emerald-300">
                   免 TTS 撞音
                 </span>
               ) : null}
-            </span>
-            <div className="flex items-center gap-1.5">
               {shot.ttsFilename ? (
                 <button
                   type="button"
@@ -561,86 +547,17 @@ export default function ShotCard({
                 {ttsBusy ? <Loader2 className="w-3 h-3 animate-spin text-cyan-400" /> : <Mic className="w-3 h-3 text-cyan-400" />}
                 <span>{shot.ttsFilename ? '重配音' : '生成配音'}</span>
               </button>
+              {shot.sfxMix ? (
+                <span
+                  title={`音效点：${(shot.sfxMix.timestampsMs || []).join(' / ')}ms`}
+                  className="rounded bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.2 text-[10px] text-amber-200"
+                >
+                  🔔 {shot.sfxMix.sfxName}
+                </span>
+              ) : null}
             </div>
-          </div>
-
-          <AutoGrowTextarea
-            minHeight={48}
-            value={shot.narration || ''}
-            onChange={(e) => onChangeNarration(e.target.value)}
-            placeholder="填写这一镜的中文旁白（可在 Step 1「AI 重写旁白」统一生成）…"
-            className="w-full bg-transparent text-[13.5px] text-slate-100 placeholder-slate-500 focus:outline-none leading-relaxed"
-          />
-        </div>
-
-        {/* Secondary: Collapsible AI Drawing Prompt */}
-        <div className="rounded-lg border border-slate-800/80 bg-[#0c121e]">
-          <button
-            type="button"
-            onClick={() => setPromptExpanded((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
-          >
-            <span className="truncate">
-              <strong className="text-slate-400 font-medium mr-1.5">绘图词:</strong>
-              {shot.prompt || '点击填写英文画面描述…'}
-            </span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                promptExpanded ? 'rotate-180 text-blue-400' : ''
-              }`}
-            />
-          </button>
-          {promptExpanded ? (
-            <div className="px-2.5 pb-2.5 pt-2 border-t border-slate-800/70">
-              <PromptTagsField
-                value={shot.prompt || ''}
-                onChange={onChangePrompt}
-                placeholder="英文画面描述（将自动拼接公共画风前缀）…"
-                highlightCamera
-                compact
-              />
-            </div>
-          ) : null}
-        </div>
-
-        {(videoWorkflowLoaded || cloudVideoConfigured) && onChangeVideoPrompt ? (
-          <div className="rounded-lg border border-indigo-500/20 bg-indigo-950/15">
-            <button
-              type="button"
-              onClick={() => setVideoPromptExpanded((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-indigo-200/85 hover:text-indigo-100 cursor-pointer"
-            >
-              <span className="truncate">
-                <strong className="text-indigo-300 font-medium mr-1.5">视频动作:</strong>
-                {shot.videoPrompt?.trim()
-                  ? shot.videoPrompt
-                  : `自动注入自然人物微动作 + 运镜（${
-                      MOTION_OPTIONS.find((m) => m.value === shot.motion)?.label || '缓慢放大'
-                    }），点击可单独精调`}
-              </span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                  videoPromptExpanded ? 'rotate-180 text-indigo-300' : ''
-                }`}
-              />
-            </button>
-            {videoPromptExpanded ? (
-              <div className="px-2.5 pb-2.5 pt-2 border-t border-indigo-500/20 space-y-1">
-                <AutoGrowTextarea
-                  value={shot.videoPrompt || ''}
-                  onChange={(e) => onChangeVideoPrompt(e.target.value)}
-                  minRows={2}
-                  maxRows={5}
-                  placeholder="可选：只控制角色/画面如何动（不改原绘图词，支持中/英文，例如：Walter turns his head toward the stall, gestures and speaks, Jesse blinks and nods）"
-                  className="w-full rounded-md border border-indigo-500/30 bg-[#0b101b] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                />
-                <p className="text-[11px] text-slate-400">
-                  生成视频时会自动联动下方「运镜」方向；留空则自动为角色注入自然微动作与微表情。
-                </p>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+          }
+        />
 
         {shot.error || shot.videoError ? (
           <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-300">
@@ -751,6 +668,7 @@ export default function ShotCard({
             ) : null}
           </div>
         </div>
+        {footer}
       </div>
     </article>
   );

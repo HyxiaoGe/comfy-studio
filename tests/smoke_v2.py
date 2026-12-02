@@ -397,6 +397,89 @@ class P2GpuManager(unittest.TestCase):
         self.assertEqual(code, 400)
 
 
+# ==================== Phase 3 ====================
+
+class P3PromptCompiler(unittest.TestCase):
+    def test_01_prompt_rules(self):
+        from core.prompt_rules import enforce_h3_rules, fix_crepe, recommend_duration, sanitize_audio_clause
+        self.assertEqual(
+            sanitize_audio_clause("x. Audio: crisp metallic brass desk bell ringing, courtyard breeze, distant chatter, no speech"),
+            "x. Audio: crisp metallic brass desk bell ringing, courtyard breeze",
+        )
+        self.assertEqual(sanitize_audio_clause("Audio: dialogue"), "Audio: ambient room tone")
+        out = fix_crepe("he flips a crepe on the griddle at the street stall", "四合院")
+        self.assertNotRegex(out.lower(), r"crepe|griddle|stall")
+        self.assertIn("crispy golden Beijing jianbing", out)
+        self.assertIn("crepe", fix_crepe("a crepe", "胡同口煎饼摊"))
+        fourteen = "[Character 1]: " + " ".join(["word"] * 14)
+        self.assertEqual(recommend_duration(fourteen, 5), 6)
+        self.assertEqual(recommend_duration("[Character 1]: " + " ".join(["w"] * 17), 5), 7)
+        self.assertEqual(recommend_duration("[Character 1]: short line", 8), 8)  # 只增不减
+        r = enforce_h3_rules({"prompt": "图库 eats", "video_prompt": "", "dialogue": "图库 -> 叮叮叔: What is it Tio?",
+                              "duration": 5}, [{"slot": 3, "name": "图库"}, {"slot": 4, "name": "叮叮叔"}])
+        self.assertEqual(r["dialogue"], "[Character 3] -> [Character 4]: What is it Tio?")
+        self.assertEqual(r["prompt"], "[Character 3] eats")
+
+    def test_02_legacy_project_loads(self):
+        code, p = http("POST", "/api/projects", body={
+            "title": "第1集（旧）", "dialogue_mode": "dialogue_en",
+            "shots": [{"uid": "shot_1", "prompt": "Wide shot of hutong", "narration": "胡同里",
+                       "dialogue": "[Character 1]: Yo"}],
+        })
+        self.assertEqual(code, 200)
+        code, got = http("GET", f"/api/projects/{p['project']['id']}")
+        self.assertEqual(code, 200)
+        self.assertNotIn("sceneZh", got["project"]["shots"][0])
+
+    def test_03_compile_shots_with_fake_llm(self):
+        code, p = http("POST", "/api/projects", body={
+            "title": "编译测试", "dialogue_mode": "dialogue_en",
+            "ref_images": [{"name": "老白", "filename": "a.png"}, {"name": "小粉", "filename": "b.png"},
+                           {"name": "图库", "filename": "c.png"}, {"name": "叮叮叔", "filename": "d.png"}],
+            "shots": [{"uid": "shot_1", "sceneZh": "四合院木桌旁，图库举起煎饼，叮叮叔狂按铜铃", "promptDirty": True,
+                       "dialogue": "[Character 3] -> [Character 4]: What is it Tio? Come on, tell me what is wrong old man",
+                       "duration": 5}],
+        })
+        pid = p["project"]["id"]
+        shot = p["project"]["shots"][0]
+        code, res = http("POST", "/api/llm/compile-shots", body={
+            "project_id": pid, "shots": [{**shot, "scene_zh": shot["sceneZh"]}],
+        })
+        self.assertEqual(code, 200, res)
+        c = res["shots"][0]
+        self.assertNotIn("crepe", c["prompt"].lower())
+        self.assertNotRegex(c["video_prompt"].split("Audio:")[-1], r"chatter|speech")
+        self.assertEqual(c["recommended_duration"], 6)
+        code, got = http("GET", f"/api/projects/{pid}")
+        s = got["project"]["shots"][0]
+        self.assertFalse(s["promptDirty"])
+        self.assertEqual(s["duration"], 6)
+        self.assertIn("jianbing", s["prompt"])
+
+    def test_04_generate_video_auto_compile_hook(self):
+        code, p = http("POST", "/api/projects", body={
+            "title": "钩子测试", "shots": [{"uid": "shot_9", "sceneZh": "律所里老白敲桌子", "promptDirty": True}],
+        })
+        pid = p["project"]["id"]
+        code, res = http("POST", "/api/generate-video", body={
+            "project_id": pid, "provider": "local", "dialogue_mode": "dialogue_en",
+            "shots": [{"uid": "shot_9", "prompt": "", "scene_zh": "律所里老白敲桌子", "prompt_dirty": True}],
+        })
+        self.assertEqual(code, 202, res)
+        self.assertTrue(res["job_id"])
+        self.assertEqual(len(res["compiled_shots"]), 1)
+        code, got = http("GET", f"/api/projects/{pid}")
+        self.assertFalse(got["project"]["shots"][0]["promptDirty"])
+
+    def test_05_dialogue_roundtrip_node(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("未安装 node")
+        r = subprocess.run([node, os.path.join(ROOT, "tests", "dialogue_roundtrip.mjs")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     suite = unittest.TestSuite()
     for case in TEST_CASES:
@@ -404,7 +487,7 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     return suite
 
 
-TEST_CASES = [P1AssetLibrary, P2GpuManager]
+TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler]
 
 
 if __name__ == "__main__":

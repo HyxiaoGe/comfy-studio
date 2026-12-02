@@ -135,6 +135,8 @@ export const DURATION_OPTIONS = [
   { value: 3, label: '3s' },
   { value: 4, label: '4s' },
   { value: 5, label: '5s' },
+  { value: 6, label: '6s' },
+  { value: 7, label: '7s' },
   { value: 8, label: '8s' },
   { value: 10, label: '10s' },
   { value: 12, label: '12s' },

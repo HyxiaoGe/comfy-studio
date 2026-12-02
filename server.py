@@ -77,6 +77,7 @@ from core.image_runner import (  # noqa: E402
     pick_prompt_nodes,
 )
 from core.llm_client import (  # noqa: E402
+    compile_shots_prompts,
     generate_narrations,
     generate_storyboard,
     get_llm_config,
@@ -494,6 +495,88 @@ def mix_shot_sfx(project_id, sfx_id, shot_uid=None, shot_index=None, mode="auto_
         "sfx_name": sfx["name"],
         "mode": norm_mode,
     }
+
+
+def _load_fake_llm():
+    """仅供冒烟测试：AGENT_FAKE_LLM=<module> 时加载假 LLM 桩（生产环境不设置该变量）。"""
+    mod_name = (os.environ.get("AGENT_FAKE_LLM") or "").strip()
+    if not mod_name:
+        return None
+    try:
+        import importlib
+        return importlib.import_module(mod_name)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def compiler_available():
+    return is_llm_configured() or _load_fake_llm() is not None
+
+
+def run_compile_shots(prefix, ref_images, shots, dialogue_mode="dialogue_en", mode="compile"):
+    fake = _load_fake_llm()
+    llm_call = getattr(fake, "compile_llm", None) if fake else None
+    return compile_shots_prompts(prefix, ref_images, shots, dialogue_mode=dialogue_mode,
+                                 llm_call=llm_call, mode=mode)
+
+
+def apply_compiled_to_project(project_id, compiled):
+    """把编译结果写回项目镜头：英文提示词同步、promptDirty=False、秒数取 max。"""
+    if not project_id:
+        return
+    st = get_store()
+    proj = st.get_project(project_id)
+    if not proj:
+        return
+    by_uid = {s.get("uid"): s for s in (proj.get("shots") or []) if isinstance(s, dict)}
+    for c in compiled:
+        cur = by_uid.get(c.get("uid"))
+        if not cur:
+            continue
+        try:
+            dur = max(float(cur.get("duration") or 0), float(c.get("recommended_duration") or 0))
+        except (TypeError, ValueError):
+            dur = cur.get("duration") or 5
+        fields = {
+            "prompt": c.get("prompt") or "",
+            "videoPrompt": c.get("video_prompt") or "",
+            "dialogue": c.get("dialogue") or "",
+            "duration": int(dur) if float(dur).is_integer() else dur,
+            "promptDirty": False,
+        }
+        if c.get("scene_zh"):
+            fields["sceneZh"] = c["scene_zh"]
+        st.patch_project_shot(project_id, c["uid"], fields)
+
+
+def compile_dirty_shots(shots, prefix, ref_images, dialogue_mode, project_id=""):
+    """
+    自动编译钩子：对 prompt_dirty 的镜头先调编译器同步英文提示词。
+    shots 为 /api/generate-video 风格的 dict（prompt / video_prompt / dialogue / scene_zh / duration / uid）。
+    返回 (new_shots, compiled_list)。编译器不可用时原样返回。
+    """
+    dirty = [s for s in shots if s.get("prompt_dirty")]
+    if not dirty or not compiler_available():
+        return shots, []
+    res = run_compile_shots(prefix, ref_images, dirty, dialogue_mode=dialogue_mode)
+    by_uid = {c["uid"]: c for c in res["shots"]}
+    out = []
+    for s in shots:
+        c = by_uid.get(s.get("uid") or "")
+        if s.get("prompt_dirty") and c:
+            ns = dict(s)
+            ns.update({
+                "prompt": c["prompt"],
+                "video_prompt": c["video_prompt"],
+                "dialogue": c["dialogue"],
+                "duration": max(float(s.get("duration") or 5), float(c["recommended_duration"])),
+                "prompt_dirty": False,
+            })
+            out.append(ns)
+        else:
+            out.append(s)
+    apply_compiled_to_project(project_id, res["shots"])
+    return out, res["shots"]
 
 
 def _normalize_size(width, height):
@@ -1697,6 +1780,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_save_sfx()
         elif path == "/api/shots/mix-sfx":
             self._handle_mix_sfx()
+        elif path == "/api/llm/compile-shots":
+            self._handle_compile_shots()
         elif path.startswith("/api/gpu/"):
             self._handle_gpu_post(path[len("/api/gpu/"):])
         else:
@@ -2044,6 +2129,57 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             self._json({"error": f"混音失败：{e}"}, 500)
             return
+        self._json(res)
+
+    # -------------------- Phase 3：中文分镜 → 英文提示词编译器 --------------------
+
+    def _handle_compile_shots(self):
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        if not compiler_available():
+            self._json({"error": "未配置 DEEPSEEK_API_KEY（或 LLM_API_KEY），无法自动编译英文提示词"}, 400)
+            return
+        pid = str(data.get("project_id") or "").strip()
+        proj = get_store().get_project(pid) if pid else None
+        shots = data.get("shots")
+        if not isinstance(shots, list) or not shots:
+            self._json({"error": "shots 不能为空"}, 400)
+            return
+        prefix = data.get("prefix") if isinstance(data.get("prefix"), str) else (proj or {}).get("prefix", "")
+        refs = data.get("ref_images") if isinstance(data.get("ref_images"), list) else (proj or {}).get("ref_images", [])
+        dm = str(data.get("dialogue_mode") or (proj or {}).get("dialogue_mode") or "dialogue_en")
+        mode = "extract_zh" if data.get("mode") == "extract_zh" else "compile"
+        norm = []
+        for s in shots:
+            if not isinstance(s, dict):
+                continue
+            norm.append({
+                "uid": str(s.get("uid") or ""),
+                "scene_zh": s.get("scene_zh") if s.get("scene_zh") is not None else s.get("sceneZh", ""),
+                "dialogue": s.get("dialogue") or "",
+                "narration": s.get("narration") or "",
+                "duration": s.get("duration") or 5,
+                "motion": s.get("motion") or "",
+                "prompt": s.get("prompt") or "",
+                "video_prompt": s.get("video_prompt") if s.get("video_prompt") is not None else s.get("videoPrompt", ""),
+            })
+        try:
+            res = run_compile_shots(prefix, refs, norm, dialogue_mode=dm, mode=mode)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": str(e)}, 400 if "未配置" in str(e) else 502)
+            return
+        if pid and proj:
+            if mode == "compile":
+                apply_compiled_to_project(pid, res["shots"])
+            else:
+                for c in res["shots"]:
+                    if c.get("scene_zh"):
+                        get_store().patch_project_shot(pid, c["uid"], {"sceneZh": c["scene_zh"]})
         self._json(res)
 
     # -------------------- Phase 2：算力管理 --------------------
@@ -2423,7 +2559,8 @@ class Handler(BaseHTTPRequestHandler):
             dialogue_lang = (item.get("dialogue_lang") or "").strip()
             motion = (item.get("motion") or "").strip()
             ff = "" if provider == "local_r2v" else (item.get("first_frame_filename") or "").strip()
-            if not prompt and not video_prompt and not dialogue and not ff:
+            has_zh_draft = bool(item.get("prompt_dirty")) and bool(str(item.get("scene_zh") or "").strip())
+            if not prompt and not video_prompt and not dialogue and not ff and not has_zh_draft:
                 self._json({"error": f"第 {idx + 1} 个分镜缺少提示词或参考首帧图"}, 400)
                 return
             if ff:
@@ -2442,7 +2579,27 @@ class Handler(BaseHTTPRequestHandler):
                 "motion": motion,
                 "duration": item.get("duration") or 5.0,
                 "first_frame_filename": ff,
+                "prompt_dirty": bool(item.get("prompt_dirty")),
+                "scene_zh": str(item.get("scene_zh") or ""),
+                "narration": str(item.get("narration") or ""),
             })
+
+        compiled_shots = []
+        if any(s["prompt_dirty"] for s in cleaned_shots):
+            dm = str(data.get("dialogue_mode") or "")
+            if not dm:
+                dm = "dialogue_zh" if any(s.get("dialogue_lang") == "zh" for s in cleaned_shots) else "dialogue_en"
+            try:
+                cleaned_shots, compiled_shots = compile_dirty_shots(
+                    cleaned_shots,
+                    data.get("prefix") if isinstance(data.get("prefix"), str) else "",
+                    ref_images,
+                    dm,
+                    project_id=data.get("project_id") if isinstance(data.get("project_id"), str) else "",
+                )
+            except Exception as e:  # noqa: BLE001
+                self._json({"error": f"自动编译英文提示词失败：{e}（可在「高级」面板手动修改英文后重试）"}, 502)
+                return
 
         seed = data.get("seed")
         if not isinstance(seed, int) or isinstance(seed, bool):
@@ -2469,7 +2626,7 @@ class Handler(BaseHTTPRequestHandler):
             megapixels=raw_mp,
             use_turbo_lora=raw_use_lora if isinstance(raw_use_lora, bool) else None,
         )
-        self._json({"job_id": job["id"]}, 202)
+        self._json({"job_id": job["id"], "compiled_shots": compiled_shots}, 202)
 
     def _handle_compose(self):
         if not has_ffmpeg():

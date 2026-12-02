@@ -37,6 +37,7 @@ import {
 import AutoGrowTextarea from './ui/AutoGrowTextarea';
 import Collapsible from './ui/Collapsible';
 import PromptTagsField, { CAMERA_FRAMING_RE, splitPromptTags } from './ui/PromptTagsField';
+import ShotZhEditor from './ShotZhEditor';
 import SegmentedControl from './ui/SegmentedControl';
 import SelectDropdown from './ui/SelectDropdown';
 import StoryScopeControl from './ui/StoryScopeControl';
@@ -52,16 +53,21 @@ function ScriptShotCard({
   onChangeDialogue,
   onChangeNarration,
   onChangePrompt,
+  onChangeVideoPrompt,
+  onChangeSceneZh,
+  onChangeDuration,
+  onChangeMotion,
+  onRecompile,
+  onExtractZh,
+  compiling = false,
+  llmConfigured = false,
+  footer = null,
   onMoveUp,
   onMoveDown,
   onDuplicate,
   onDelete,
 }) {
   const tags = splitPromptTags(shot.prompt);
-  const charCount = (shot.narration || '').trim().length;
-  const hasDialogueMode = dialogueMode !== 'narration' || Boolean((shot.dialogue || '').trim());
-  const role1 = refImages[0]?.name || '老白';
-  const role2 = refImages[1]?.name || '小粉';
 
   return (
     <article
@@ -119,76 +125,24 @@ function ScriptShotCard({
         </div>
       </div>
 
-      {/* Equal-height alignment between Dialogue/Subtitles and English Prompt */}
-      <div className="flex-1 grid grid-cols-1 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1.2fr)] gap-3.5 items-stretch">
-        <div className="flex flex-col gap-2.5 h-full">
-          {hasDialogueMode && onChangeDialogue ? (
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between shrink-0">
-                <label className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
-                  <Mic className="w-3 h-3 text-emerald-400" />
-                  <span>角色原声口型台词（H3 克隆直出）</span>
-                </label>
-                <span className="text-[10px] text-emerald-400/80">
-                  {dialogueMode === 'dialogue_zh' ? '中文对白' : '英文对白'}
-                </span>
-              </div>
-              <div className="rounded-xl border border-emerald-500/30 focus-within:border-emerald-400 bg-emerald-950/15 transition-colors">
-                <AutoGrowTextarea
-                  minHeight={42}
-                  value={shot.dialogue || ''}
-                  onChange={(e) => onChangeDialogue(e.target.value)}
-                  placeholder={
-                    dialogueMode === 'dialogue_zh'
-                      ? `[Character 1]: ${role2}，你看这面糊的摊法！（留空则本镜无对白）`
-                      : `[Character 1]: Jesse, look at the batter consistency!（支持用 | 分隔双人接话）`
-                  }
-                  className="w-full bg-transparent px-3 py-2 text-[13px] text-emerald-50 placeholder-slate-500 focus:outline-none leading-relaxed"
-                />
-              </div>
-            </div>
-          ) : null}
-
-          <div className="flex-1 flex flex-col gap-1.5">
-            <div className="flex items-center justify-between shrink-0">
-              <label className="text-[11px] font-medium text-indigo-300">
-                {hasDialogueMode ? '中文字幕文案（烧录底部字幕，免 TTS 撞音）' : '中文旁白 / 字幕文案'}
-              </label>
-              <span className="text-[10px] text-slate-500 tabular-nums">
-                {charCount > 0 ? `${charCount} 字` : '待填写'}
-              </span>
-            </div>
-            <div className="flex-1 flex flex-col rounded-xl border border-indigo-500/25 focus-within:border-indigo-400 bg-[#0c121e]/90 focus-within:bg-[#0c121e] transition-colors">
-              <AutoGrowTextarea
-                minHeight={44}
-                value={shot.narration || ''}
-                onChange={(e) => onChangeNarration(e.target.value)}
-                placeholder={
-                  hasDialogueMode
-                    ? `填写对应台词的精炼中文字幕（如：${role1}盯着面糊感叹工艺精妙）…`
-                    : '填写这一镜的口语化中文旁白…'
-                }
-                className="w-full flex-1 bg-transparent px-3 py-2 text-[13.5px] text-slate-100 placeholder-slate-500 focus:outline-none leading-relaxed"
-              />
-            </div>
-          </div>
-        </div>
-
-        <PromptTagsField
-          className="h-full"
-          value={shot.prompt || ''}
-          onChange={onChangePrompt}
-          label={isVideoMode ? '英文视频镜头词（动作/运镜/音效）' : '英文生图提示词'}
-          hint={isVideoMode ? 'MiniMax H3 音画' : '自动拼接公共画风'}
-          placeholder={
-            isVideoMode
-              ? '英文动作、Camera 运镜与 Audio 环境音描述（逗号分隔）…'
-              : '点击填写英文画面描述（用逗号分隔视觉元素）…'
-          }
-          highlightCamera
-          minHeight={44}
-        />
-      </div>
+      <ShotZhEditor
+        shot={shot}
+        refImages={refImages}
+        dialogueMode={dialogueMode}
+        isVideoMode={isVideoMode}
+        llmConfigured={llmConfigured}
+        compiling={compiling}
+        onChangeSceneZh={onChangeSceneZh}
+        onChangeDialogue={onChangeDialogue}
+        onChangeNarration={onChangeNarration}
+        onChangeDuration={onChangeDuration}
+        onChangeMotion={onChangeMotion}
+        onChangePrompt={onChangePrompt}
+        onChangeVideoPrompt={onChangeVideoPrompt}
+        onRecompile={onRecompile}
+        onExtractZh={onExtractZh}
+      />
+      {footer}
     </article>
   );
 }
@@ -232,6 +186,13 @@ export default function StepOneScript({
   shots,
   onAddShot,
   onChangeShotPrompt,
+  onChangeShotVideoPrompt,
+  onChangeShotSceneZh,
+  onChangeShotDuration,
+  onChangeShotMotion,
+  onCompileShot,
+  compilingUids = [],
+  renderShotFooter,
   onChangeShotDialogue,
   onChangeShotNarration,
   onChangeAllNarrations,
@@ -1140,6 +1101,15 @@ export default function StepOneScript({
                     onChangeDialogue={(val) => onChangeShotDialogue?.(activeShot.uid, val)}
                     onChangeNarration={(val) => onChangeShotNarration(activeShot.uid, val)}
                     onChangePrompt={(val) => onChangeShotPrompt(activeShot.uid, val)}
+                    onChangeVideoPrompt={(val) => onChangeShotVideoPrompt?.(activeShot.uid, val)}
+                    onChangeSceneZh={(val) => onChangeShotSceneZh?.(activeShot.uid, val)}
+                    onChangeDuration={(val) => onChangeShotDuration?.(activeShot.uid, val)}
+                    onChangeMotion={(val) => onChangeShotMotion?.(activeShot.uid, val)}
+                    onRecompile={onCompileShot ? () => onCompileShot(activeShot.uid, 'compile') : null}
+                    onExtractZh={onCompileShot ? () => onCompileShot(activeShot.uid, 'extract_zh') : null}
+                    compiling={compilingUids.includes(activeShot.uid)}
+                    llmConfigured={llmConfigured}
+                    footer={renderShotFooter ? renderShotFooter(activeShot, safeIndex) : null}
                     onMoveUp={() => {
                       if (safeIndex > 0) {
                         onMoveShotUp(safeIndex);

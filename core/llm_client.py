@@ -10,6 +10,8 @@ import re
 import urllib.error
 import urllib.request
 
+from core.prompt_rules import enforce_h3_rules, recommend_duration
+
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
 
@@ -67,6 +69,85 @@ def _extract_json_obj(text):
         if brace:
             cleaned = brace.group(0)
     return json.loads(cleaned)
+
+
+H3_IRON_RULES = (
+    "【MiniMax H3 Ref2VA 音画编译铁律（必须逐条遵守）】\n"
+    "1. 参考图优先：已绑定参考图的角色一律用 [Character N] 指代，严禁写与参考图冲突的外貌/发型/服装词；每镜 prompt 必须写明具体背景建筑环境（特写也要写背景，防止参考图底色渗入）。\n"
+    "2. 对话视线：两人互动对白优先写成 `[Character A] -> [Character B]: 台词`，说话人朝向听话人侧脸/半侧脸交流，严禁盯看镜头。\n"
+    "3. 同框无声角色：某角色说话时另一同框角色只做动作不说话（如叮叮叔狂按铜铃），必须把该无声角色的动作明确写进 video_prompt。\n"
+    "4. video_prompt 末尾的 `Audio: ...` 只写纯物理环境音与动作 Foley（如 crisp metallic brass desk bell ringing, courtyard breeze），严禁出现 speech / dialogue / chatter / murmur / no speech。\n"
+    "5. 非街头摊位场景（四合院、室内、律所等）提到煎饼时，英文一律写 `crispy golden Beijing jianbing`，严禁写 crepe / griddle / street stall。\n"
+    "6. 防截断：英文对白约 2.3~2.6 词/秒、中文约 3.2~3.8 字/秒；5 秒镜英文对白 ≤12 词；两人接话或英文 13~18 词时 duration 设为 6 或 7 秒。\n"
+)
+
+
+def _chat_json(messages, temperature=0.6, timeout=120, cfg=None):
+    """调用 OpenAI 兼容接口并解析 JSON 对象回复；返回 (parsed_dict, model_name)。"""
+    cfg = cfg or get_llm_config()
+    if not cfg.get("api_key"):
+        raise RuntimeError(
+            "未配置 DEEPSEEK_API_KEY（或 LLM_API_KEY），请先在项目根目录 .env 或环境变量中设置"
+        )
+    payload = {
+        "model": cfg["model"],
+        "messages": messages,
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+    }
+    req = urllib.request.Request(
+        _chat_endpoint(cfg["base_url"]),
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", "replace")
+        raise RuntimeError(f"大模型 API 返回 HTTP {e.code}：{err_body[:400]}") from e
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"调用大模型接口失败：{e}") from e
+    choices = raw.get("choices") or []
+    if not choices:
+        raise RuntimeError(f"大模型返回为空：{raw}")
+    content = (choices[0].get("message") or {}).get("content") or ""
+    try:
+        parsed = _extract_json_obj(content)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"大模型输出 JSON 解析失败：{content[:300]}") from e
+    return parsed, raw.get("model") or cfg["model"]
+
+
+def build_ref_slots(ref_images):
+    slots = []
+    for idx, r in enumerate((ref_images or [])[:5]):
+        if not isinstance(r, dict):
+            continue
+        rname = str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}"
+        slots.append({
+            "slot": idx + 1,
+            "tag": f"[Character {idx + 1}]",
+            "name": rname,
+            "has_voice": bool(str(r.get("audioFilename") or r.get("audio_filename") or "").strip()),
+            "persona": str(r.get("persona") or "").strip(),
+        })
+    return slots
+
+
+def describe_ref_slots(ref_slots):
+    lines = []
+    for s in ref_slots:
+        extra = []
+        if s.get("has_voice"):
+            extra.append("已绑定原声，可开口")
+        else:
+            extra.append("未绑定原声，尽量不安排台词")
+        if s.get("persona"):
+            extra.append(f"人设口癖：{s['persona']}")
+        lines.append(f"{s['tag']} = {s['name']}（{'；'.join(extra)}）")
+    return "\n".join(lines)
 
 
 def generate_narrations(title, prefix, shots, style="绘本故事", timeout=60):
@@ -242,18 +323,7 @@ def generate_storyboard(
     if norm_dlg_mode not in ("narration", "dialogue_en", "dialogue_zh"):
         norm_dlg_mode = "narration"
 
-    ref_slots = []
-    for idx, r in enumerate((ref_images or [])[:5]):
-        if not isinstance(r, dict):
-            continue
-        rname = str(r.get("name") or f"角色{idx + 1}").strip() or f"角色{idx + 1}"
-        has_voice = bool(str(r.get("audioFilename") or r.get("audio_filename") or "").strip())
-        ref_slots.append({
-            "slot": idx + 1,
-            "tag": f"[Character {idx + 1}]",
-            "name": rname,
-            "has_voice": has_voice,
-        })
+    ref_slots = build_ref_slots(ref_images)
 
     narration_len_hint = (
         f"每镜约 {max(12, min(42, per_shot * 3))} 个汉字左右，贴合约 {per_shot} 秒阅读节奏"
@@ -302,6 +372,8 @@ def generate_storyboard(
             "2. 在每镜英文 `prompt`、`video_prompt` 与 `dialogue` 说话人标记中，提到上述参考角色时必须统一使用占位符 `[Character 1]`、`[Character 2]`（对应上方编号），并在多人或含路人/摊主的镜头里明确标注具体背景环境与左右方位（即使是特写镜头也要写明如 `blurred Beijing hutong gray brick wall in background`，严禁留白导致参考图原背景渗入！）；\n"
             "3. 严禁生成呆板站桩姿！绝对禁止写 `hands in pockets`、`standing side by side facing camera`；每镜 `prompt` 必须描写正在发生中的非对称自然动作与生动表情。\n"
             "4. 中文 `narration` 字幕里请自然使用角色的中文名字，绝对不要出现 `[Character 1]`。\n"
+            "5. 角色人设与口癖（台词必须贴合；人设写明不开口的角色绝不安排台词，只写动作）：\n"
+            f"{describe_ref_slots(ref_slots)}\n"
         )
     else:
         ref_rules = (
@@ -326,6 +398,7 @@ def generate_storyboard(
         '  "negative_prompt": "英文通用负提示词（包含 blurry, low quality, text, watermark, extra limbs, deformed hands, morphing 等）",\n'
         '  "shots": [\n'
         "    {\n"
+        '      "scene_zh": "40~90 字生动中文画面描述：景别 + 人物站位 + 正在进行的肢体动作 + 场景环境（给不懂英文的导演看，用角色中文名）",\n'
         '      "prompt": "英文首帧/场景构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、具体背景建筑环境与光影细节（不要重复 prefix 画风词）",\n'
         f'      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, {audio_suffix_hint}",\n'
         f"{dlg_field_spec}"
@@ -336,6 +409,7 @@ def generate_storyboard(
         "}\n"
         f"{ref_rules}"
         f"{dlg_rules}"
+        f"{H3_IRON_RULES if norm_mode == 'video' or ref_slots else ''}"
         "通用要求：\n"
         f"1. `shots` 数组长度必须严格等于 {count}；\n"
         "2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述；\n"
@@ -431,14 +505,23 @@ def generate_storyboard(
             if norm_dlg_mode == "dialogue_en"
             else ("zh" if norm_dlg_mode == "dialogue_zh" else "")
         )
-        shots.append({
+        scene_zh = str(item.get("scene_zh") or item.get("sceneZh") or "").strip()
+        fixed = enforce_h3_rules({
             "prompt": str(item.get("prompt") or "").strip(),
             "video_prompt": str(item.get("video_prompt") or item.get("videoPrompt") or "").strip(),
             "dialogue": dlg_val,
+            "scene_zh": scene_zh,
+            "duration": dur,
+        }, ref_slots)
+        shots.append({
+            "scene_zh": scene_zh,
+            "prompt": fixed["prompt"],
+            "video_prompt": fixed["video_prompt"],
+            "dialogue": fixed["dialogue"],
             "dialogue_lang": dlg_lang if dlg_val else "",
             "narration": str(item.get("narration") or "").strip(),
             "motion": motion,
-            "duration": dur,
+            "duration": max(3, min(12, int(fixed["duration"]))),
         })
 
     if not shots:
@@ -524,3 +607,117 @@ def suggest_bgm_tags(title="", prefix="", narrations=None, timeout=45):
         "bpm": bpm,
         "model": raw.get("model") or cfg["model"],
     }
+
+
+def _shot_brief_for_compile(s, idx):
+    return {
+        "uid": str(s.get("uid") or f"idx_{idx}"),
+        "shot_no": idx + 1,
+        "scene_zh": str(s.get("scene_zh") or s.get("sceneZh") or "").strip(),
+        "dialogue": str(s.get("dialogue") or "").strip(),
+        "narration": str(s.get("narration") or "").strip(),
+        "duration": s.get("duration") or 5,
+        "motion": str(s.get("motion") or "").strip(),
+        "old_prompt": str(s.get("prompt") or "").strip(),
+        "old_video_prompt": str(s.get("video_prompt") or s.get("videoPrompt") or "").strip(),
+    }
+
+
+def compile_shots_prompts(prefix, ref_images, shots, dialogue_mode="dialogue_en", llm_call=None,
+                          mode="compile", timeout=120):
+    """
+    增量编译器：把导演手改的中文画面（scene_zh）+ 结构化对白批量编译为 H3 英文 prompt / video_prompt，
+    并返回建议秒数。mode="extract_zh" 时反向从旧英文提示词提取中文画面描述（兼容历史项目）。
+    llm_call(messages) -> dict 可注入（测试用）；默认走 _chat_json。
+    返回 {"shots": [{uid, prompt, video_prompt, dialogue, scene_zh, recommended_duration, warnings}], "model": str}
+    """
+    clean = [s for s in (shots or []) if isinstance(s, dict)]
+    if not clean:
+        raise ValueError("shots 不能为空")
+    if len(clean) > 30:
+        raise ValueError("单次最多编译 30 个镜头")
+    ref_slots = build_ref_slots(ref_images)
+    briefs = [_shot_brief_for_compile(s, i) for i, s in enumerate(clean)]
+    norm_dm = dialogue_mode if dialogue_mode in ("narration", "dialogue_en", "dialogue_zh") else "dialogue_en"
+    model_name = "injected"
+
+    def _call(messages, temperature):
+        nonlocal model_name
+        if llm_call is not None:
+            return llm_call(messages)
+        parsed, model_name = _chat_json(messages, temperature=temperature, timeout=timeout)
+        return parsed
+
+    if mode == "extract_zh":
+        system_msg = (
+            "你是影视分镜翻译。请把每镜的英文画面描述（old_prompt / old_video_prompt）改写为 40~90 字的生动中文画面描述 scene_zh，"
+            "包含景别、人物站位、正在进行的肢体动作和场景环境；[Character N] 请换成对应角色中文名。"
+            '只输出 JSON：{"shots":[{"uid":"...","scene_zh":"..."}]}'
+        )
+        user_msg = (
+            f"角色槽位：\n{describe_ref_slots(ref_slots) or '无'}\n\n"
+            f"镜头：{json.dumps(briefs, ensure_ascii=False)}"
+        )
+        parsed = _call([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}], 0.4)
+        items = [x for x in (parsed.get("shots") or []) if isinstance(x, dict)]
+        by_uid = {str(x.get("uid")): x for x in items}
+        out = []
+        for i, b in enumerate(briefs):
+            hit = by_uid.get(b["uid"]) or (items[i] if i < len(items) else {})
+            out.append({"uid": b["uid"], "scene_zh": str(hit.get("scene_zh") or "").strip()})
+        return {"shots": out, "model": model_name}
+
+    dlg_rule = {
+        "dialogue_en": "台词模式：英文原声对白。dialogue 输出地道英文（若导演写的是中文台词，请翻译成贴合人设口癖的英文，保留说话人/听话人标记）。",
+        "dialogue_zh": "台词模式：中文原声对白。dialogue 输出自然中文口语（保留说话人/听话人标记）。",
+        "narration": "台词模式：画外旁白，dialogue 一律输出空字符串。",
+    }[norm_dm]
+    system_msg = (
+        "你是 MiniMax H3 Ref2VA 音画提示词编译器。导演只会写中文画面（scene_zh）与对白，"
+        "你负责把它们精准编译成底层英文 prompt（首帧构图）与 video_prompt（分时段动作 + Audio 物理音效）。\n"
+        f"{H3_IRON_RULES}"
+        f"{dlg_rule}\n"
+        "其他要求：\n"
+        "- prompt：景别 + [Character N] 站位 + 进行中的非对称动作与表情 + 具体背景环境与光影，不重复全片画风前缀；\n"
+        "- video_prompt：形如 `[0s-2s] ...; [2s-5s] ...` 的分时段动作，说话人张嘴交流、听者闭嘴倾听微表情，"
+        "同框无声角色写明其动作，末尾 `Audio: ...` 只写物理环境音；\n"
+        "- dialogue：格式 `[Character A] -> [Character B]: text`，多轮用 ` | ` 分隔，无台词输出空字符串；\n"
+        "- recommended_duration：按铁律 6 估算的整数秒（3~10）。\n"
+        '只输出 JSON：{"shots":[{"uid":"...","prompt":"...","video_prompt":"...","dialogue":"...","recommended_duration":5}]}'
+    )
+    user_msg = (
+        f"全片画风前缀（仅供参考，不要重复写进 prompt）：{prefix or '无'}\n"
+        f"角色槽位：\n{describe_ref_slots(ref_slots) or '无（不要使用 [Character N]）'}\n\n"
+        f"需要编译的镜头（共 {len(briefs)} 镜，old_* 为旧英文提示词仅供参考）：\n"
+        f"{json.dumps(briefs, ensure_ascii=False, indent=1)}"
+    )
+    parsed = _call([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}], 0.45)
+    items = [x for x in (parsed.get("shots") or []) if isinstance(x, dict)]
+    by_uid = {str(x.get("uid")): x for x in items}
+    out = []
+    for i, b in enumerate(briefs):
+        hit = by_uid.get(b["uid"]) or (items[i] if i < len(items) else None)
+        if not hit:
+            raise RuntimeError(f"编译器未返回第 {b['shot_no']} 镜结果")
+        dlg = "" if norm_dm == "narration" else str(hit.get("dialogue") if hit.get("dialogue") is not None else b["dialogue"]).strip()
+        try:
+            llm_rec = int(round(float(hit.get("recommended_duration") or b["duration"])))
+        except (TypeError, ValueError):
+            llm_rec = 5
+        fixed = enforce_h3_rules({
+            "prompt": str(hit.get("prompt") or b["old_prompt"]).strip(),
+            "video_prompt": str(hit.get("video_prompt") or b["old_video_prompt"]).strip(),
+            "dialogue": dlg,
+            "scene_zh": b["scene_zh"],
+            "duration": max(llm_rec, int(round(float(b["duration"] or 5)))),
+        }, ref_slots)
+        out.append({
+            "uid": b["uid"],
+            "scene_zh": b["scene_zh"],
+            "prompt": fixed["prompt"],
+            "video_prompt": fixed["video_prompt"],
+            "dialogue": fixed["dialogue"],
+            "recommended_duration": max(3, min(10, recommend_duration(fixed["dialogue"], fixed["duration"]))),
+            "warnings": fixed["warnings"],
+        })
+    return {"shots": out, "model": model_name}

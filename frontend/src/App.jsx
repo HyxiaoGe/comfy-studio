@@ -151,6 +151,7 @@ export default function App() {
   const [actors, setActors] = useState([]);
   const [sfxList, setSfxList] = useState([]);
   const [assetModalOpen, setAssetModalOpen] = useState(false);
+  const [compilingUids, setCompilingUids] = useState([]);
 
   const batchTimerRef = useRef(null);
   const composeTimerRef = useRef(null);
@@ -207,6 +208,9 @@ export default function App() {
       useVideo: false,
       videoStatus: 'idle',
       videoError: '',
+      sceneZh: '',
+      promptDirty: false,
+      sfxMix: null,
     }),
     [nextUid]
   );
@@ -452,6 +456,7 @@ export default function App() {
       const sb = data.storyboard || {};
       const nextShots = (sb.shots || []).map((s, idx) => ({
         ...buildShot(s.prompt || '', idx, s.narration || ''),
+        sceneZh: s.scene_zh || s.sceneZh || '',
         videoPrompt: s.video_prompt || s.videoPrompt || '',
         dialogue: s.dialogue || '',
         dialogueLang:
@@ -1004,6 +1009,96 @@ export default function App() {
     }
   };
 
+  const effectiveDialogueMode = (list) => {
+    const dm = stateRef.current.dialogueMode || 'narration';
+    if (dm !== 'narration') return dm;
+    return (list || []).some((s) => (s.dialogue || '').trim()) ? 'dialogue_en' : 'narration';
+  };
+
+  const applyCompiledShots = useCallback((compiled, compileMode = 'compile') => {
+    if (!Array.isArray(compiled) || !compiled.length) return stateRef.current.shots || [];
+    const byUid = Object.fromEntries(compiled.map((c) => [c.uid, c]));
+    const apply = (list) =>
+      list.map((s) => {
+        const c = byUid[s.uid];
+        if (!c) return s;
+        if (compileMode === 'extract_zh') return c.scene_zh ? { ...s, sceneZh: c.scene_zh } : s;
+        const stillSame = (c.scene_zh ?? s.sceneZh) === (s.sceneZh || '');
+        return {
+          ...s,
+          prompt: c.prompt ?? s.prompt,
+          videoPrompt: c.video_prompt ?? s.videoPrompt,
+          dialogue: c.dialogue ?? s.dialogue,
+          duration: Math.max(Number(s.duration) || 0, Number(c.recommended_duration) || 0) || s.duration,
+          promptDirty: stillSame ? false : true,
+        };
+      });
+    const merged = apply(stateRef.current.shots || []);
+    stateRef.current = { ...stateRef.current, shots: merged };
+    setShots(apply);
+    return merged;
+  }, []);
+
+  const compileShots = async (uids, compileMode = 'compile', { silent = false } = {}) => {
+    const cur = stateRef.current.shots || [];
+    const targets = cur.filter((s) => uids.includes(s.uid));
+    if (!targets.length) return cur;
+    setCompilingUids((prev) => [...new Set([...prev, ...uids])]);
+    try {
+      const r = await fetch('/api/llm/compile-shots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: stateRef.current.projectId || '',
+          prefix: stateRef.current.prefix || '',
+          ref_images: stateRef.current.refImages || [],
+          dialogue_mode: effectiveDialogueMode(targets),
+          mode: compileMode,
+          shots: targets.map((s) => ({
+            uid: s.uid,
+            scene_zh: s.sceneZh || '',
+            dialogue: s.dialogue || '',
+            narration: s.narration || '',
+            duration: Number(s.duration) || 5,
+            motion: s.motion || '',
+            prompt: s.prompt || '',
+            video_prompt: s.videoPrompt || '',
+          })),
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      const merged = applyCompiledShots(data.shots || [], compileMode);
+      scheduleSave();
+      if (!silent) {
+        const warns = (data.shots || []).flatMap((x) => x.warnings || []);
+        pushToast(
+          compileMode === 'extract_zh'
+            ? '已提取中文画面描述'
+            : `已按 H3 铁律重编译 ${targets.length} 镜英文提示词${warns.length ? `（${warns[0]}）` : ''}`,
+          'success'
+        );
+      }
+      return merged;
+    } catch (e) {
+      pushToast(`编译失败：${e.message}`, 'error');
+      return null;
+    } finally {
+      setCompilingUids((prev) => prev.filter((u) => !uids.includes(u)));
+    }
+  };
+
+  // 生图前自动编译：目标镜头含 promptDirty 时先同步英文提示词（未配置 LLM 时跳过）
+  const ensureCompiledForImages = async (list) => {
+    const dirty = list.filter((s) => s.promptDirty);
+    if (!dirty.length || !health?.llm_configured) return stateRef.current.shots || list;
+    return compileShots(
+      dirty.map((s) => s.uid),
+      'compile',
+      { silent: true }
+    );
+  };
+
   const handleUploadShotImage = async (uid, file) => {
     try {
       const buf = await file.arrayBuffer();
@@ -1039,10 +1134,19 @@ export default function App() {
   };
 
   const handleRunBatch = async ({ onlyMissing = false, overrideShots = null } = {}) => {
-    const curShots = overrideShots || stateRef.current.shots || [];
-    const activeShots = curShots.filter(
-      (s) => s.prompt.trim().length > 0 && (!onlyMissing || !s.filename)
+    let curShots = overrideShots || stateRef.current.shots || [];
+    const preActive = curShots.filter(
+      (s) =>
+        (s.prompt.trim().length > 0 || (s.promptDirty && (s.sceneZh || '').trim())) &&
+        (!onlyMissing || !s.filename)
     );
+    if (preActive.some((s) => s.promptDirty)) {
+      const compiled = await ensureCompiledForImages(preActive);
+      if (!compiled) return;
+      curShots = compiled;
+    }
+    const preUids = preActive.map((s) => s.uid);
+    const activeShots = curShots.filter((s) => preUids.includes(s.uid) && s.prompt.trim().length > 0);
     if (!activeShots.length) {
       pushToast(onlyMissing ? '所有分镜图均已就绪' : '请至少填写一个分镜提示词', 'info');
       return;
@@ -1113,6 +1217,7 @@ export default function App() {
         (s.prompt.trim().length > 0 ||
           (s.videoPrompt || '').trim().length > 0 ||
           (s.dialogue || '').trim().length > 0 ||
+          (s.promptDirty && (s.sceneZh || '').trim().length > 0) ||
           Boolean(s.filename)) &&
         (!onlyMissing || !s.videoFilename)
     );
@@ -1161,6 +1266,7 @@ export default function App() {
           cloud_model: cloudVideoModel,
           keep_audio: activeProvider === 'bailian' ? cloudKeepAudio : true,
           ref_images: refImages,
+          dialogue_mode: effectiveDialogueMode(activeShots),
           shots: activeShots.map((s) => ({
             uid: s.uid,
             prompt: s.prompt.trim(),
@@ -1170,11 +1276,15 @@ export default function App() {
             motion: s.motion || '',
             duration: Math.max(3, Math.min(10, Number(s.duration) || 5)),
             first_frame_filename: activeProvider === 'local_r2v' ? '' : s.filename || '',
+            prompt_dirty: Boolean(s.promptDirty),
+            scene_zh: s.sceneZh || '',
+            narration: s.narration || '',
           })),
         }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      if (data.compiled_shots?.length) applyCompiledShots(data.compiled_shots);
 
       localStorage.setItem(
         ACTIVE_BATCH_KEY,
@@ -1228,8 +1338,13 @@ export default function App() {
   };
 
   const handleRerollShot = async (uid) => {
-    const target = shots.find((s) => s.uid === uid);
+    let target = (stateRef.current.shots || []).find((s) => s.uid === uid);
     if (!target) return;
+    if (target.promptDirty) {
+      const compiled = await ensureCompiledForImages([target]);
+      if (!compiled) return;
+      target = compiled.find((s) => s.uid === uid) || target;
+    }
     const prompt = target.prompt.trim();
     if (!prompt) {
       setShots((prev) =>
@@ -1331,7 +1446,8 @@ export default function App() {
     const videoPrompt = (target.videoPrompt || '').trim();
     const dialogue = (target.dialogue || '').trim();
     const ff = useFirstFrame && target.filename ? target.filename : '';
-    if (!prompt && !videoPrompt && !dialogue && !ff) {
+    const zhDraft = Boolean(target.promptDirty && (target.sceneZh || '').trim());
+    if (!prompt && !videoPrompt && !dialogue && !ff && !zhDraft) {
       setShots((prev) =>
         prev.map((s) =>
           s.uid === uid ? { ...s, videoStatus: 'error', videoError: '请先填写这一镜的场景或动作描述' } : s
@@ -1392,12 +1508,17 @@ export default function App() {
               motion: target.motion || '',
               duration: Math.max(3, Math.min(10, Number(target.duration) || 5)),
               first_frame_filename: effFirstFrame,
+              prompt_dirty: Boolean(target.promptDirty),
+              scene_zh: target.sceneZh || '',
+              narration: target.narration || '',
             },
           ],
+          dialogue_mode: effectiveDialogueMode([target]),
         }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      if (data.compiled_shots?.length) applyCompiledShots(data.compiled_shots);
 
       const timer = setInterval(async () => {
         try {
@@ -1743,11 +1864,17 @@ export default function App() {
               ...s,
               dialogue: clean,
               dialogueLang: s.dialogueLang || langHint,
+              promptDirty: clean.trim() !== (s.dialogue || '').trim() ? true : s.promptDirty,
               ...(clean.trim() && mode === 'video' ? { ttsFilename: '', ttsDuration: 0 } : {}),
             }
           : s
       )
     );
+    scheduleSave();
+  };
+
+  const updateShotSceneZh = (uid, val) => {
+    setShots((prev) => prev.map((s) => (s.uid === uid ? { ...s, sceneZh: val, promptDirty: true } : s)));
     scheduleSave();
   };
 
@@ -1808,6 +1935,8 @@ export default function App() {
         videoPrompt: shot.videoPrompt || '',
         dialogue: shot.dialogue || '',
         dialogueLang: shot.dialogueLang || '',
+        sceneZh: shot.sceneZh || '',
+        promptDirty: Boolean(shot.promptDirty),
         motion: shot.motion || MOTION_CYCLE[(idx + 1) % MOTION_CYCLE.length],
         duration: shot.duration || 4,
       };
@@ -2147,6 +2276,12 @@ export default function App() {
               shots={shots}
               onAddShot={addShot}
               onChangeShotPrompt={updateShotPrompt}
+              onChangeShotVideoPrompt={updateShotVideoPrompt}
+              onChangeShotSceneZh={updateShotSceneZh}
+              onChangeShotDuration={updateShotDuration}
+              onChangeShotMotion={updateShotMotion}
+              onCompileShot={(uid, m) => compileShots([uid], m)}
+              compilingUids={compilingUids}
               onChangeShotDialogue={updateShotDialogue}
               onChangeShotNarration={updateShotNarration}
               onChangeAllNarrations={updateAllNarrations}
@@ -2199,6 +2334,10 @@ export default function App() {
               onChangeNarration={updateShotNarration}
               onChangeMotion={updateShotMotion}
               onChangeDuration={updateShotDuration}
+              onChangeSceneZh={updateShotSceneZh}
+              onCompileShot={(uid, m) => compileShots([uid], m)}
+              compilingUids={compilingUids}
+              llmConfigured={Boolean(health?.llm_configured)}
               onMoveUp={moveShotUp}
               onMoveDown={moveShotDown}
               onDuplicate={duplicateShot}
