@@ -138,6 +138,12 @@ def seed_assets(store, assets_root, presets_sfx_dir, images_dir, audio_dir):
                 "audio_duration": audio_dur,
             })
             report["actors"].append(item["id"])
+    # 美剧题材的种子演员统一归到「美剧同人」分组（只补空值，不覆盖用户的修改）
+    for item in SEED_ACTORS:
+        cur = store.get_actor(item["id"])
+        if cur and not cur.get("genre"):
+            cur["genre"] = "美剧同人"
+            store.upsert_actor(cur)
     return report
 
 

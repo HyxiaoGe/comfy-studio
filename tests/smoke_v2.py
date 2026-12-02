@@ -29,6 +29,7 @@ sys.path.insert(0, ROOT)
 from core.asset_library import compute_rms_windows  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="cs_smoke_")
+FAKE_BAILIAN = None
 OUTPUTS = os.path.join(TMP, "outputs")
 PORT = None
 SERVER = None
@@ -90,6 +91,7 @@ def start_server(extra_env=None):
         "AUTODL_API_TOKEN": "", "LOCAL_COMFYUI_URL": "http://127.0.0.1:9",
         "AGENT_FAKE_LLM": "tests.fake_agent_llm",
         "ALIYUN_ACCESS_KEY_ID": "", "ALIYUN_ACCESS_KEY_SECRET": "", "OSS_BUCKET": "", "OSS_RELAY_ENABLED": "0",
+        "DASHSCOPE_API_KEY": "fake-dashscope", "DASHSCOPE_BASE_URL": FAKE_BAILIAN.url if FAKE_BAILIAN else "http://127.0.0.1:9",
         "PYTHONPATH": ROOT,
     })
     env.update(extra_env or {})
@@ -1011,6 +1013,138 @@ class P6OssRelay(unittest.TestCase):
             srv.gpu_mgr, srv.oss_relay_available, srv.download_outputs = orig
 
 
+class FakeBailian:
+    """假百炼：千问图像（返回指向自身的图片 URL）与音色设计（返回 base64 wav），记录请求体。"""
+
+    def __init__(self):
+        import base64 as _b64
+        import io
+        import wave
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(b"\x00\x00" * 24000 * 6)
+        self.wav_b64 = _b64.b64encode(buf.getvalue()).decode()
+        png = os.path.join(TMP, "fake_portrait.png")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=270x360",
+                        "-frames:v", "1", png], check=True)
+        self.png = open(png, "rb").read()
+        self.requests = []
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):  # noqa: ARG002
+                pass
+
+            def _j(self, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def do_GET(self):  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(fake.png)))
+                self.end_headers()
+                self.wfile.write(fake.png)
+
+            def do_POST(self):  # noqa: N802
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                fake.requests.append((self.path, self.headers.get("Authorization"), body))
+                if self.path.endswith("/aigc/multimodal-generation/generation"):
+                    n = body["parameters"]["n"]
+                    self._j({"output": {"choices": [{"message": {"content": [
+                        {"image": f"{fake.url}/img_{k}.png"} for k in range(n)]}}]}})
+                else:
+                    self._j({"output": {"voice_id": "qwen-audio-3.1-tts-flash-vd-actor-abc",
+                                        "preview_audio": {"data": fake.wav_b64}}})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+
+class P7ActorTemplates(unittest.TestCase):
+    def test_01_templates_catalog(self):
+        code, d = http("GET", "/api/actor-templates")
+        self.assertEqual(code, 200)
+        self.assertTrue(d["aiAvailable"])
+        self.assertEqual(len(d["templates"]), 16)
+        self.assertEqual({t["genre"] for t in d["templates"]}, {"都市", "古装", "通用"})
+        for t in d["templates"]:
+            for k in ("id", "label", "default_name", "role_type", "persona", "appearance", "voice_prompt"):
+                self.assertTrue(t.get(k), (t["id"], k))
+            self.assertIn(t["role_type"], d["roleTypes"])
+            self.assertTrue(15 <= len(t["sample_line"]) <= 200, t["id"])
+        self.assertEqual(len({t["id"] for t in d["templates"]}), 16)
+
+    def test_02_seed_actors_tagged_us_drama(self):
+        from core.asset_library import seed_assets
+        from core.storage import StudioStorage
+        d = tempfile.mkdtemp(dir=TMP)
+        imgs = os.path.join(d, "images")
+        os.makedirs(imgs)
+        open(os.path.join(imgs, "TioSalamanca.webp"), "wb").write(b"x")
+        st = StudioStorage(os.path.join(d, "t.db"))
+        seed_assets(st, os.path.join(d, "assets"), "", imgs, os.path.join(d, "audio"))
+        self.assertEqual(st.get_actor("actor_dingdingshu")["genre"], "美剧同人")
+        a = st.get_actor("actor_dingdingshu")
+        a["genre"] = "通用"
+        st.upsert_actor(a)
+        seed_assets(st, os.path.join(d, "assets"), "", imgs, os.path.join(d, "audio"))
+        self.assertEqual(st.get_actor("actor_dingdingshu")["genre"], "通用")  # 不覆盖用户修改
+
+    def test_03_ai_portrait_voice_and_save(self):
+        FAKE_BAILIAN.requests.clear()
+        code, r = http("POST", "/api/actors/generate-portraits", body={"prompt": "28岁男性，深灰西装", "n": 4})
+        self.assertEqual(code, 200, r)
+        self.assertEqual(len(r["candidates"]), 4)
+        path, auth, body = FAKE_BAILIAN.requests[-1]
+        self.assertEqual(auth, "Bearer fake-dashscope")
+        self.assertEqual(body["model"], "qwen-image-2.0-pro")
+        self.assertEqual(body["parameters"]["size"], "1080*1440")
+        self.assertIn("单人半身肖像", body["input"]["messages"][0]["content"][-1]["text"])
+        pick = r["candidates"][1]["filename"]
+        code, _ct, blob = http("GET", r["candidates"][1]["url"], raw=True)
+        self.assertEqual(code, 200)
+        self.assertEqual(blob[:4], b"\x89PNG")
+        code, r2 = http("POST", "/api/actors/generate-portraits",
+                        body={"mode": "edit", "prompt": "换成古装红色嫁衣", "ref_image_filename": pick, "n": 2})
+        self.assertEqual(code, 200, r2)
+        content = FAKE_BAILIAN.requests[-1][2]["input"]["messages"][0]["content"]
+        self.assertTrue(content[0]["image"].startswith("data:image/png;base64,"))
+        self.assertIn("保持图中人物的面部五官", content[-1]["text"])
+        code, bad = http("POST", "/api/actors/design-voice", body={"voice_prompt": "低沉男声", "preview_text": "太短"})
+        self.assertEqual(code, 400)
+        code, v = http("POST", "/api/actors/design-voice", body={
+            "voice_prompt": "28岁男性，低沉有磁性", "preview_text": "这份合同，我只给你三分钟考虑。签，或者从这间办公室消失。"})
+        self.assertEqual(code, 200, v)
+        self.assertEqual(v["voiceId"], "qwen-audio-3.1-tts-flash-vd-actor-abc")
+        self.assertAlmostEqual(v["audioDuration"], 6.0, delta=0.2)
+        self.assertEqual(FAKE_BAILIAN.requests[-1][2]["input"]["target_model"], "qwen-audio-3.1-tts-flash")
+        code, a = http("POST", "/api/actors", body={
+            "name": "顾景深", "persona": "冷峻", "image_filename": pick, "audio_filename": v["audioFilename"],
+            "genre": "都市", "role_type": "男主", "gender": "男", "age_group": "青年",
+            "appearance": "28岁男性", "voice_prompt": "低沉", "voice_id": v["voiceId"], "template_id": "tpl_ceo"})
+        self.assertEqual(code, 200, a)
+        act = a["actor"]
+        self.assertTrue(act["hasVoice"])
+        self.assertTrue(act["imageUrl"].startswith("/studio-assets/actors/"))
+        self.assertEqual((act["genre"], act["roleType"], act["templateId"], act["voiceId"]),
+                         ("都市", "男主", "tpl_ceo", v["voiceId"]))
+        self.assertTrue(os.path.isfile(os.path.join(OUTPUTS, "assets", "actors", pick)))
+        # 只改名字时不应清空档案字段
+        code, a2 = http("POST", "/api/actors", body={"id": act["id"], "name": "顾总"})
+        self.assertEqual((a2["actor"]["name"], a2["actor"]["genre"], a2["actor"]["voiceId"]), ("顾总", "都市", v["voiceId"]))
+        http("DELETE", "/api/actors/" + act["id"])
+
+
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     suite = unittest.TestSuite()
     for case in TEST_CASES:
@@ -1018,11 +1152,13 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
     return suite
 
 
-TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent, P5PipelineProgress, P6OssRelay]
+TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent, P5PipelineProgress, P6OssRelay,
+              P7ActorTemplates]
 
 
 if __name__ == "__main__":
     ok = False
+    FAKE_BAILIAN = FakeBailian()
     start_server()
     try:
         runner = unittest.TextTestRunner(verbosity=2)

@@ -13,6 +13,7 @@ import {
   Square,
   Trash2,
   Upload,
+  Wand2,
   UserMinus,
   UserPlus,
   Users,
@@ -31,7 +32,44 @@ const EMPTY_FORM = {
   audioFilename: '',
   audioUrl: '',
   audioDuration: 0,
+  genre: '',
+  roleType: '',
+  gender: '',
+  ageGroup: '',
+  appearance: '',
+  voicePrompt: '',
+  voiceId: '',
+  templateId: '',
+  sampleLine: '',
 };
+
+export function formFromTemplate(t) {
+  return {
+    ...EMPTY_FORM,
+    name: t.default_name || t.label,
+    persona: t.persona || '',
+    genre: t.genre || '',
+    roleType: t.role_type || '',
+    gender: t.gender || '',
+    ageGroup: t.age_group || '',
+    appearance: t.appearance || '',
+    voicePrompt: t.voice_prompt || '',
+    sampleLine: t.sample_line || '',
+    templateId: t.id || '',
+  };
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return readJson(r);
+}
+
+const GENDERS = ['男', '女'];
+const AGE_GROUPS = ['少年', '青年', '中年', '老年'];
 
 async function readJson(r) {
   const data = await r.json().catch(() => ({}));
@@ -97,10 +135,12 @@ function useAudioPreview() {
   return { playingKey, toggle };
 }
 
-function ActorForm({ initial, onCancel, onSaved }) {
+function ActorForm({ initial, onCancel, onSaved, aiAvailable = false, genres = [], roleTypes = [] }) {
   const { pushToast } = useToast();
-  const [form, setForm] = useState(initial || EMPTY_FORM);
-  const [source, setSource] = useState('video'); // video | upload
+  const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}) });
+  const [source, setSource] = useState(aiAvailable ? 'ai' : 'video'); // ai | video | upload
+  const [candidates, setCandidates] = useState([]);
+  const [editPrompt, setEditPrompt] = useState('');
   const [staged, setStaged] = useState(null);
   const [busy, setBusy] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -196,6 +236,59 @@ function ActorForm({ initial, onCancel, onSaved }) {
     }
   };
 
+  const handleGeneratePortraits = async (mode = 'create') => {
+    const prompt = mode === 'edit' ? editPrompt.trim() : (form.appearance || '').trim();
+    if (!prompt) {
+      pushToast(mode === 'edit' ? '请写清楚要换成什么造型' : '请先填写外貌描述', 'error');
+      return;
+    }
+    setBusy(mode === 'edit' ? 'edit' : 'portrait');
+    try {
+      const res = await postJson('/api/actors/generate-portraits', {
+        mode,
+        prompt,
+        n: 4,
+        ref_image_filename: mode === 'edit' ? form.imageFilename : undefined,
+      });
+      setCandidates(res.candidates || []);
+      pushToast(`已生成 ${res.candidates?.length || 0} 张候选，点一张选为定妆照`, 'success');
+    } catch (e) {
+      pushToast(`生成失败：${e.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleDesignVoice = async () => {
+    if (!(form.voicePrompt || '').trim()) {
+      pushToast('请先填写声音描述', 'error');
+      return;
+    }
+    const line = (form.sampleLine || '').trim();
+    if (line.length < 15 || line.length > 200) {
+      pushToast('试音台词需要 15~200 个字（建议 40~60 字，约 10 秒）', 'error');
+      return;
+    }
+    setBusy('voice');
+    try {
+      const res = await postJson('/api/actors/design-voice', {
+        voice_prompt: form.voicePrompt.trim(),
+        preview_text: line,
+      });
+      patch({
+        audioFilename: res.audioFilename,
+        audioUrl: res.audioUrl,
+        audioDuration: res.audioDuration,
+        voiceId: res.voiceId,
+      });
+      pushToast(`已生成原创音色（${res.audioDuration}s），试听满意就保存`, 'success');
+    } catch (e) {
+      pushToast(`音色设计失败：${e.message}`, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const handleSave = async () => {
     if (!form.name.trim()) {
       pushToast('请填写演员名字', 'error');
@@ -212,6 +305,14 @@ function ActorForm({ initial, onCancel, onSaved }) {
         name: form.name.trim(),
         persona: form.persona.trim(),
         audio_filename: form.audioFilename || '',
+        genre: form.genre || '',
+        role_type: form.roleType || '',
+        gender: form.gender || '',
+        age_group: form.ageGroup || '',
+        appearance: form.appearance || '',
+        voice_prompt: form.voicePrompt || '',
+        voice_id: form.voiceId || '',
+        template_id: form.templateId || '',
       };
       if (form.imageBase64) body.image_base64 = form.imageBase64;
       else body.image_filename = form.imageFilename;
@@ -239,8 +340,9 @@ function ActorForm({ initial, onCancel, onSaved }) {
         <span className="text-xs font-semibold text-slate-100">{form.id ? '编辑演员' : '新建演员'}</span>
         <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#090d14] p-0.5">
           {[
-            { v: 'video', label: '从影视片段一键提取', Icon: Film },
-            { v: 'upload', label: '直接上传图片 + 音频', Icon: Upload },
+            ...(aiAvailable ? [{ v: 'ai', label: 'AI 生成（推荐）', Icon: Wand2 }] : []),
+            { v: 'video', label: '从影视片段提取', Icon: Film },
+            { v: 'upload', label: '上传图片 + 音频', Icon: Upload },
           ].map(({ v, label, Icon }) => (
             <button
               key={v}
@@ -257,7 +359,102 @@ function ActorForm({ initial, onCancel, onSaved }) {
         </div>
       </div>
 
-      {source === 'video' ? (
+      {source === 'ai' ? (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-medium text-cyan-200">外貌描述（AI 生成定妆照）</span>
+            <AutoGrowTextarea
+              minHeight={52}
+              value={form.appearance}
+              onChange={(e) => patch({ appearance: e.target.value })}
+              placeholder="年龄、五官、发型、服装、气质（会自动补上：单人半身、正脸、纯色背景，适合做 H3 参考图）"
+              className={`${inputCls} leading-relaxed`}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busy)}
+                onClick={() => handleGeneratePortraits('create')}
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-medium text-cyan-100 cursor-pointer"
+              >
+                {busy === 'portrait' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+                <span>{busy === 'portrait' ? '生成中（约 20~40 秒）…' : '生成 4 张候选'}</span>
+              </button>
+              {form.imageFilename ? (
+                <>
+                  <input
+                    type="text"
+                    value={editPrompt}
+                    onChange={(e) => setEditPrompt(e.target.value)}
+                    placeholder="换造型：如「换成古装红色嫁衣，头戴凤冠」"
+                    className="flex-1 min-w-[180px] rounded-lg border border-slate-700/80 bg-[#090d14] px-2.5 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => handleGeneratePortraits('edit')}
+                    title="保持当前定妆照的脸不变，只改服装、发型或场景"
+                    className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-medium text-violet-100 cursor-pointer"
+                  >
+                    {busy === 'edit' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+                    <span>同一张脸换造型</span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+            {candidates.length ? (
+              <div className="grid grid-cols-4 gap-2">
+                {candidates.map((c) => {
+                  const picked = form.imageFilename === c.filename;
+                  return (
+                    <button
+                      key={c.filename}
+                      type="button"
+                      onClick={() => patch({ imageFilename: c.filename, imageUrl: c.url, imageBase64: '' })}
+                      className={`relative aspect-[3/4] rounded-lg overflow-hidden border-2 cursor-pointer ${
+                        picked ? 'border-emerald-400' : 'border-transparent hover:border-slate-500'
+                      }`}
+                    >
+                      <img src={c.url} alt="候选" className="w-full h-full object-cover" />
+                      {picked ? (
+                        <span className="absolute top-1 right-1 rounded-full bg-emerald-500 p-0.5">
+                          <Check className="w-3 h-3 text-white" />
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-medium text-emerald-200">声音描述（AI 设计原创音色）</span>
+            <AutoGrowTextarea
+              minHeight={36}
+              value={form.voicePrompt}
+              onChange={(e) => patch({ voicePrompt: e.target.value })}
+              placeholder="性别、年龄、音调、语速、情绪，如：28岁男性，低沉有磁性，语速偏慢，语气冷峻"
+              className={`${inputCls} leading-relaxed`}
+            />
+            <AutoGrowTextarea
+              minHeight={36}
+              value={form.sampleLine}
+              onChange={(e) => patch({ sampleLine: e.target.value })}
+              placeholder="试音台词（15~200 字，建议 40~60 字约 10 秒，会作为 H3 克隆原声的参考样本）"
+              className={`${inputCls} leading-relaxed`}
+            />
+            <button
+              type="button"
+              disabled={Boolean(busy)}
+              onClick={handleDesignVoice}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-medium text-emerald-100 cursor-pointer"
+            >
+              {busy === 'voice' ? <Loader2 className="w-3 h-3 animate-spin" /> : <Mic className="w-3 h-3" />}
+              <span>{busy === 'voice' ? '设计音色中（约 20 秒）…' : form.audioFilename ? '重新设计音色' : '设计音色并试听'}</span>
+            </button>
+          </div>
+        </div>
+      ) : source === 'video' ? (
         <div className="space-y-2">
           <input
             ref={vidInputRef}
@@ -431,9 +628,31 @@ function ActorForm({ initial, onCancel, onSaved }) {
             type="text"
             value={form.name}
             onChange={(e) => patch({ name: e.target.value })}
-            placeholder="演员名字（如：老白）"
+            placeholder="角色名字（如：顾景深）"
             className={inputCls}
           />
+          <div className="grid grid-cols-4 gap-1.5">
+            {[
+              ['genre', '题材', genres],
+              ['roleType', '定位', roleTypes],
+              ['gender', '性别', GENDERS],
+              ['ageGroup', '年龄', AGE_GROUPS],
+            ].map(([key, label, opts]) => (
+              <select
+                key={key}
+                value={form[key] || ''}
+                onChange={(e) => patch({ [key]: e.target.value })}
+                className="rounded-lg border border-slate-700/80 bg-[#090d14] px-1.5 py-1.5 text-[11px] text-slate-200 focus:outline-none focus:border-blue-500"
+              >
+                <option value="">{label}</option>
+                {opts.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            ))}
+          </div>
           <AutoGrowTextarea
             minHeight={40}
             value={form.persona}
@@ -602,7 +821,18 @@ export default function AssetLibraryModal({
   const { pushToast } = useToast();
   const [tab, setTab] = useState('actors');
   const [formInit, setFormInit] = useState(null);
+  const [meta, setMeta] = useState({ templates: [], genres: [], roleTypes: [], aiAvailable: false });
+  const [genreFilter, setGenreFilter] = useState('全部');
+  const [showTemplates, setShowTemplates] = useState(false);
   const { playingKey, toggle } = useAudioPreview();
+
+  useEffect(() => {
+    if (!open) return;
+    fetch('/api/actor-templates')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setMeta(d))
+      .catch(() => {});
+  }, [open]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -618,6 +848,11 @@ export default function AssetLibraryModal({
   if (!open) return null;
 
   const mountedIds = new Set(refImages.map((r) => r.actorId).filter(Boolean));
+  const genreTabs = ['全部', ...(meta.genres || []), '未分类'];
+  const visibleActors = actors.filter((a) =>
+    genreFilter === '全部' ? true : genreFilter === '未分类' ? !a.genre : a.genre === genreFilter
+  );
+  const usedTemplates = new Set(actors.map((a) => a.templateId).filter(Boolean));
 
   const handleDeleteActor = async (a) => {
     if (!window.confirm(`确定从演员库删除「${a.name}」？（已挂载到项目里的角色不受影响）`)) return;
@@ -671,8 +906,11 @@ export default function AssetLibraryModal({
             <>
               {formInit ? (
                 <ActorForm
-                  key={formInit.id || 'new'}
+                  key={formInit.id || formInit.templateId || 'new'}
                   initial={formInit}
+                  aiAvailable={meta.aiAvailable}
+                  genres={meta.genres || []}
+                  roleTypes={meta.roleTypes || []}
                   onCancel={() => setFormInit(null)}
                   onSaved={() => {
                     setFormInit(null);
@@ -680,18 +918,93 @@ export default function AssetLibraryModal({
                   }}
                 />
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setFormInit({ ...EMPTY_FORM })}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-3 py-1.5 text-xs font-semibold text-blue-100 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>+ 新建演员</span>
-                </button>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setShowTemplates((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-1.5 text-xs font-semibold text-amber-100 cursor-pointer"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>从短剧角色模板创建（{meta.templates.length}）</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormInit({ ...EMPTY_FORM })}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 px-3 py-1.5 text-xs font-semibold text-blue-100 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>空白新建</span>
+                    </button>
+                    {!meta.aiAvailable ? (
+                      <span className="text-[11px] text-amber-300">未配置 DASHSCOPE_API_KEY，AI 生成不可用</span>
+                    ) : null}
+                  </div>
+                  {showTemplates ? (
+                    <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0c121e] p-3">
+                      {(meta.genres || [])
+                        .filter((g) => meta.templates.some((t) => t.genre === g))
+                        .map((g) => (
+                          <div key={g} className="space-y-1.5">
+                            <span className="text-[11px] font-semibold text-slate-300">{g}</span>
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-1.5">
+                              {meta.templates
+                                .filter((t) => t.genre === g)
+                                .map((t) => (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    title={t.persona}
+                                    onClick={() => {
+                                      setShowTemplates(false);
+                                      setFormInit(formFromTemplate(t));
+                                    }}
+                                    className="text-left rounded-lg border border-slate-700/80 bg-[#090d14] hover:border-amber-400/50 px-2.5 py-2 cursor-pointer"
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="text-xs font-semibold text-slate-100 truncate">{t.label}</span>
+                                      <span className="rounded border border-slate-700 px-1 text-[10px] text-slate-400 shrink-0">
+                                        {t.role_type}
+                                      </span>
+                                    </div>
+                                    <p className="text-[10.5px] text-slate-500 line-clamp-2 mt-0.5">{t.persona}</p>
+                                    {usedTemplates.has(t.id) ? (
+                                      <span className="text-[10px] text-emerald-400">已用过此模板</span>
+                                    ) : null}
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  ) : null}
+                </div>
               )}
 
+              <div className="flex items-center gap-1 flex-wrap">
+                {genreTabs.map((g) => {
+                  const count =
+                    g === '全部' ? actors.length : g === '未分类' ? actors.filter((a) => !a.genre).length : actors.filter((a) => a.genre === g).length;
+                  if (g !== '全部' && count === 0) return null;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setGenreFilter(g)}
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] cursor-pointer border ${
+                        genreFilter === g
+                          ? 'border-blue-400/60 bg-blue-500/20 text-blue-100'
+                          : 'border-slate-700 bg-[#090d14] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {g} {count}
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-                {actors.map((a) => {
+                {visibleActors.map((a) => {
                   const mounted =
                     mountedIds.has(a.id) ||
                     Boolean(a.imageFilename && refImages.some((r) => r.filename === a.imageFilename));
@@ -732,7 +1045,14 @@ export default function AssetLibraryModal({
                       </div>
                       <div className="p-2.5 flex-1 flex flex-col gap-1.5">
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold text-slate-100 truncate">{a.name}</span>
+                          <span className="text-xs font-bold text-slate-100 truncate">
+                            {a.name}
+                            {a.roleType ? (
+                              <span className="ml-1 rounded border border-slate-700 px-1 text-[9.5px] font-normal text-slate-400">
+                                {a.roleType}
+                              </span>
+                            ) : null}
+                          </span>
                           <div className="flex items-center gap-0.5">
                             <button
                               type="button"
@@ -748,6 +1068,14 @@ export default function AssetLibraryModal({
                                   audioFilename: a.audioFilename,
                                   audioUrl: a.audioUrl,
                                   audioDuration: a.audioDuration,
+                                  genre: a.genre,
+                                  roleType: a.roleType,
+                                  gender: a.gender,
+                                  ageGroup: a.ageGroup,
+                                  appearance: a.appearance,
+                                  voicePrompt: a.voicePrompt,
+                                  voiceId: a.voiceId,
+                                  templateId: a.templateId,
                                 })
                               }
                               className="rounded p-1 text-slate-500 hover:text-slate-200 cursor-pointer"

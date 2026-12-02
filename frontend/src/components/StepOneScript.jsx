@@ -222,6 +222,7 @@ export default function StepOneScript({
   const [sliceStart, setSliceStart] = useState(0);
   const [sliceDuration, setSliceDuration] = useState(10);
   const [chipName, setChipName] = useState('');
+  const [castGenre, setCastGenre] = useState('全部');
   const [viewMode, setViewMode] = useState(() => (shots.length >= 8 ? 'outline' : 'detail'));
   const [activeIndex, setActiveIndex] = useState(0);
   const [dragOffset, setDragOffset] = useState(0);
@@ -641,8 +642,28 @@ export default function StepOneScript({
               ) : null}
             </div>
             {actors.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {['全部', ...Array.from(new Set(actors.map((a) => a.genre || '未分类')))].map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setCastGenre(g)}
+                    className={`rounded-full px-2 py-0.5 text-[10px] border cursor-pointer ${
+                      castGenre === g
+                        ? 'border-amber-400/60 bg-amber-500/15 text-amber-100'
+                        : 'border-slate-700 text-slate-500 hover:text-slate-300'
+                    }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            {actors.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
-                {actors.map((a) => {
+                {actors
+                  .filter((a) => castGenre === '全部' || (a.genre || '未分类') === castGenre || refImages.some((r) => r.actorId === a.id))
+                  .map((a) => {
                   const mounted = refImages.some(
                     (r) => r.actorId === a.id || (a.imageFilename && r.filename === a.imageFilename)
                   );

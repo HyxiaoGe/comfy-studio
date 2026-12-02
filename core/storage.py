@@ -26,6 +26,12 @@ def _json_loads(raw, default):
         return default
 
 
+# 演员档案扩展字段（题材 / 角色定位 / 外貌与音色描述 / 百炼音色 ID / 来源模板）
+ACTOR_PROFILE_FIELDS = (
+    "genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id",
+)
+
+
 class StudioStorage:
     """线程安全的单文件 SQLite 存储层（WAL 模式）。"""
 
@@ -156,6 +162,13 @@ class StudioStorage:
             self._conn.execute(
                 "ALTER TABLE projects ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]'"
             )
+        acols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(actors)").fetchall()
+        }
+        for col in ACTOR_PROFILE_FIELDS:
+            if col not in acols:
+                self._conn.execute(f"ALTER TABLE actors ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         if "dialogue_mode" not in pcols:
             self._conn.execute(
                 "ALTER TABLE projects ADD COLUMN dialogue_mode TEXT NOT NULL DEFAULT 'narration'"
@@ -620,6 +633,7 @@ class StudioStorage:
             "audio_filename": row["audio_filename"] or "",
             "audio_duration": float(row["audio_duration"] or 0.0),
             "tags": tags if isinstance(tags, list) else [],
+            **{k: (row[k] if k in row.keys() else "") or "" for k in ACTOR_PROFILE_FIELDS},
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -647,14 +661,18 @@ class StudioStorage:
             a_dur = float(data.get("audio_duration") or 0.0)
         except (TypeError, ValueError):
             a_dur = 0.0
+        profile = [str(data.get(k) or "").strip() for k in ACTOR_PROFILE_FIELDS]
+        cols = ", ".join(ACTOR_PROFILE_FIELDS)
+        marks = ", ".join("?" for _ in ACTOR_PROFILE_FIELDS)
+        updates = ",\n                    ".join(f"{k} = excluded.{k}" for k in ACTOR_PROFILE_FIELDS)
         with self._lock:
             existing = self._conn.execute("SELECT created_at FROM actors WHERE id = ?", (aid,)).fetchone()
             created_at = existing["created_at"] if existing else now
             self._conn.execute(
-                """
+                f"""
                 INSERT INTO actors (id, name, persona, image_filename, audio_filename, audio_duration,
-                                    tags_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    tags_json, created_at, updated_at, {cols})
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, {marks})
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     persona = excluded.persona,
@@ -662,12 +680,13 @@ class StudioStorage:
                     audio_filename = excluded.audio_filename,
                     audio_duration = excluded.audio_duration,
                     tags_json = excluded.tags_json,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    {updates}
                 """,
                 (
                     aid, name, str(data.get("persona") or ""),
                     str(data.get("image_filename") or ""), str(data.get("audio_filename") or ""),
-                    a_dur, _json_dumps(tags), created_at, now,
+                    a_dur, _json_dumps(tags), created_at, now, *profile,
                 ),
             )
             self._conn.commit()

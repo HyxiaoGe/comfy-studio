@@ -535,6 +535,9 @@ class GpuManager:
             time.sleep(min(2.0, self.boot_poll_sec))
         raise RuntimeError("隧道已建立，但云端 ComfyUI 在限定时间内未响应 /system_stats")
 
+    def local_url(self):
+        return (self.setting("local_comfyui_url") or DEFAULT_LOCAL_URL).rstrip("/")
+
     def is_tunnel_url(self, url):
         return (url or "").rstrip("/") == f"http://127.0.0.1:{TUNNEL_LOCAL_PORT}"
 

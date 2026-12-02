@@ -38,6 +38,14 @@ from core.asset_library import (  # noqa: E402
     raw_backup_path,
     seed_assets,
 )
+from core.bailian_media import (  # noqa: E402
+    PORTRAIT_NEGATIVE,
+    PORTRAIT_SIZE,
+    PORTRAIT_SUFFIX,
+    bailian_media_available,
+    design_voice,
+    generate_images,
+)
 from core.bgm_runner import build_bgm_workflow  # noqa: E402
 from core.cloud_video_client import (  # noqa: E402
     generate_cloud_video,
@@ -129,6 +137,10 @@ ACTOR_DIR = os.path.join(ASSETS_DIR, "actors")
 SFX_DIR = os.path.join(ASSETS_DIR, "sfx")
 STAGING_DIR = os.path.join(ASSETS_DIR, "_staging")
 PRESETS_SFX_DIR = os.path.join(BASE_DIR, "presets", "sfx")
+ACTOR_TEMPLATES_PATH = os.path.join(BASE_DIR, "presets", "actor_templates.json")
+ACTOR_GENRES = ["都市", "古装", "通用", "美剧同人"]
+ACTOR_ROLE_TYPES = ["男主", "女主", "反派", "配角", "长辈"]
+ACTOR_PROFILE_KEYS = ("genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id")
 STAGE_MAX_BYTES = 150 * 1024 * 1024
 STAGE_EXTS = (
     ".mp4", ".mov", ".mkv", ".webm", ".m4v",
@@ -344,9 +356,35 @@ def public_actor(actor):
         "audioDuration": actor.get("audio_duration") or 0.0,
         "hasVoice": bool(aud and resolve_ref_audio_path(aud)),
         "tags": actor.get("tags") or [],
+        "genre": actor.get("genre") or "",
+        "roleType": actor.get("role_type") or "",
+        "gender": actor.get("gender") or "",
+        "ageGroup": actor.get("age_group") or "",
+        "appearance": actor.get("appearance") or "",
+        "voicePrompt": actor.get("voice_prompt") or "",
+        "voiceId": actor.get("voice_id") or "",
+        "templateId": actor.get("template_id") or "",
         "createdAt": actor.get("created_at"),
         "updatedAt": actor.get("updated_at"),
     }
+
+
+_templates_cache = {"mtime": 0.0, "data": []}
+
+
+def load_actor_templates():
+    try:
+        mt = os.path.getmtime(ACTOR_TEMPLATES_PATH)
+    except OSError:
+        return []
+    if mt != _templates_cache["mtime"]:
+        try:
+            with open(ACTOR_TEMPLATES_PATH, "r", encoding="utf-8") as f:
+                _templates_cache["data"] = json.load(f)
+            _templates_cache["mtime"] = mt
+        except (OSError, ValueError):
+            return _templates_cache["data"]
+    return _templates_cache["data"]
 
 
 def public_sfx(item):
@@ -1080,8 +1118,11 @@ def run_job(job_id):
         job = jobs[job_id]
         job["status"] = "running"
     st.update_job(job_id, status="running")
-    # 单个任务全程固定使用开跑时的端点，避免中途热切流导致任务跑一半换服务器
+    # 单个任务全程固定使用开跑时的端点，避免中途热切流导致任务跑一半换服务器。
+    # 云端 4090 只装了 H3 视频模型，生图（SDXL/Kontext）和配乐（ACE-Step）固定走本地 3060。
     comfy = current_comfy_url()
+    if job.get("mode") != "video" and gpu_mgr is not None:
+        comfy = gpu_mgr.local_url()
     if gpu_mgr is not None:
         gpu_mgr.touch_activity()
 
@@ -1643,6 +1684,7 @@ def health():
         "nvenc": _cached_probe("nvenc", detect_nvenc),
         "subtitle_filter": _cached_probe("subtitle_filter", has_subtitle_filter),
         "llm_configured": is_llm_configured(),
+        "bailian_media": bailian_media_available(),
         "llm_model": get_llm_config()["model"],
         "tts_configured": tts_cfg["configured"],
         "tts_provider": tts_cfg["active_provider"],
@@ -2155,6 +2197,13 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_studio_asset(path[len("/studio-assets/"):])
         elif path == "/api/actors":
             self._json({"actors": [public_actor(a) for a in get_store().list_actors()]})
+        elif path == "/api/actor-templates":
+            self._json({
+                "templates": load_actor_templates(),
+                "genres": ACTOR_GENRES,
+                "roleTypes": ACTOR_ROLE_TYPES,
+                "aiAvailable": bailian_media_available(),
+            })
         elif path == "/api/agent/messages":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             pid = (qs.get("project_id") or [""])[0].strip()
@@ -2257,6 +2306,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_stage_media()
         elif path == "/api/actors/extract-from-media":
             self._handle_extract_from_media()
+        elif path == "/api/actors/generate-portraits":
+            self._handle_generate_portraits()
+        elif path == "/api/actors/design-voice":
+            self._handle_design_voice()
         elif path == "/api/sfx":
             self._handle_save_sfx()
         elif path == "/api/shots/mix-sfx":
@@ -2460,6 +2513,87 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(out)
 
+    def _handle_generate_portraits(self):
+        """百炼千问图像：create=按描述出定妆照候选；edit=保持同一张脸换造型。候选先放 staging，入库时再转正。"""
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        if not bailian_media_available():
+            self._json({"error": "未配置 DASHSCOPE_API_KEY，无法使用 AI 生成定妆照"}, 400)
+            return
+        mode = "edit" if data.get("mode") == "edit" else "create"
+        text = str(data.get("prompt") or "").strip()
+        if not text:
+            self._json({"error": "请填写外貌描述或修改要求"}, 400)
+            return
+        try:
+            n = max(1, min(6, int(data.get("n") or 4)))
+        except (TypeError, ValueError):
+            n = 4
+        refs = []
+        if mode == "edit":
+            ref_fn = str(data.get("ref_image_filename") or "").strip()
+            ref_path = resolve_ref_image_path(ref_fn) or (
+                os.path.join(STAGING_DIR, ref_fn) if _safe_filename(ref_fn) and os.path.isfile(os.path.join(STAGING_DIR, ref_fn)) else ""
+            )
+            if not ref_path:
+                self._json({"error": "换造型需要先有一张定妆照"}, 400)
+                return
+            refs = [ref_path]
+            prompt = f"保持图中人物的面部五官、脸型、肤色和年龄完全不变，{text}{PORTRAIT_SUFFIX}"
+        else:
+            prompt = text + PORTRAIT_SUFFIX
+        try:
+            blobs = generate_images(prompt, n=n, size=PORTRAIT_SIZE, negative_prompt=PORTRAIT_NEGATIVE,
+                                    seed=data.get("seed") if isinstance(data.get("seed"), int) else None,
+                                    ref_image_paths=refs)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": str(e)}, 502)
+            return
+        os.makedirs(STAGING_DIR, exist_ok=True)
+        prune_staging(STAGING_DIR)
+        out = []
+        for blob in blobs:
+            fn = f"portrait_{uuid.uuid4().hex[:12]}.png"
+            with open(os.path.join(STAGING_DIR, fn), "wb") as f:
+                f.write(blob)
+            out.append({"filename": fn, "url": _studio_asset_url("staging", fn)})
+        self._json({"candidates": out, "mode": mode})
+
+    def _handle_design_voice(self):
+        """百炼音色设计：按文字描述创建原创音色，预览音频直接作为 H3 参考原声。"""
+        data, err = self._read_json_body()
+        if err or not isinstance(data, dict):
+            self._json({"error": err or "参数格式不对"}, 400)
+            return
+        if not bailian_media_available():
+            self._json({"error": "未配置 DASHSCOPE_API_KEY，无法使用音色设计"}, 400)
+            return
+        try:
+            res = design_voice(data.get("voice_prompt"), data.get("preview_text"), prefix="actor")
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        except Exception as e:  # noqa: BLE001
+            self._json({"error": str(e)}, 502)
+            return
+        os.makedirs(STAGING_DIR, exist_ok=True)
+        fn = f"voice_vd_{uuid.uuid4().hex[:12]}.wav"
+        fpath = os.path.join(STAGING_DIR, fn)
+        with open(fpath, "wb") as f:
+            f.write(res["wav"])
+        dur = round(float(probe_media_info(fpath).get("duration") or 0.0), 2)
+        self._json({
+            "audioFilename": fn,
+            "audioUrl": _studio_asset_url("staging", fn),
+            "audioDuration": dur,
+            "voiceId": res["voice_id"],
+        })
+
     def _write_base64_asset(self, raw, prefix, allowed_exts, default_ext):
         blob, ext_hint = _decode_base64_payload(raw)
         if not blob:
@@ -2519,7 +2653,9 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         if aud_fn and not aud_dur:
             aud_dur = round(float(probe_media_info(os.path.join(ACTOR_DIR, aud_fn)).get("duration") or 0.0), 2)
+        profile = {k: (data[k] if data.get(k) is not None else (existing or {}).get(k, "")) for k in ACTOR_PROFILE_KEYS}
         actor = st.upsert_actor({
+            **profile,
             "id": aid,
             "name": name,
             "persona": data.get("persona") if data.get("persona") is not None else (existing or {}).get("persona", ""),
