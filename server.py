@@ -372,6 +372,24 @@ def public_actor(actor):
     }
 
 
+def list_portrait_candidates(limit=60):
+    """列出 staging 里 7 天内生成过的 AI 定妆照候选（刷新页面也能找回，不用重新花钱生成）。"""
+    if not os.path.isdir(STAGING_DIR):
+        return []
+    items = []
+    for fn in os.listdir(STAGING_DIR):
+        if fn.startswith(("portrait_", "stylecmp_")) and fn.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            fp = os.path.join(STAGING_DIR, fn)
+            try:
+                items.append((os.path.getmtime(fp), fn))
+            except OSError:
+                pass
+    items.sort(reverse=True)
+    used = {a.get("image_filename") for a in get_store().list_actors()}
+    return [{"filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used}
+            for mt, fn in items[:limit]]
+
+
 _templates_cache = {"mtime": 0.0, "data": []}
 
 
@@ -2200,6 +2218,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_studio_asset(path[len("/studio-assets/"):])
         elif path == "/api/actors":
             self._json({"actors": [public_actor(a) for a in get_store().list_actors()]})
+        elif path == "/api/actors/portrait-candidates":
+            self._json({"candidates": list_portrait_candidates()})
         elif path == "/api/actor-templates":
             self._json({
                 "templates": load_actor_templates(),

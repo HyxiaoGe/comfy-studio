@@ -1112,7 +1112,7 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertEqual(len(r["candidates"]), 4)
         path, auth, body = FAKE_BAILIAN.requests[-1]
         self.assertEqual(auth, "Bearer fake-dashscope")
-        self.assertEqual(body["model"], "qwen-image-2.0-pro")
+        self.assertEqual(body["model"], "qwen-image-3.0")
         self.assertEqual(body["parameters"]["size"], "1080*1440")
         text = body["input"]["messages"][0]["content"][-1]["text"]
         self.assertTrue(text.startswith("高级3D精模角色形象，BJD瓷肌质感"), text[:40])  # 默认 3D 精模瓷肌，画风放最前
@@ -1122,6 +1122,10 @@ class P7ActorTemplates(unittest.TestCase):
         self.assertTrue(body["parameters"]["negative_prompt"].startswith("照片，真人摄影"))
         self.assertEqual(r["style"], "bjd3d")
         pick = r["candidates"][1]["filename"]
+        code, rc = http("GET", "/api/actors/portrait-candidates")
+        self.assertEqual(code, 200)
+        listed = [c["filename"] for c in rc["candidates"]]
+        self.assertTrue(all(c["filename"] in listed for c in r["candidates"]))  # 刷新后仍能找回
         code, _ct, blob = http("GET", r["candidates"][1]["url"], raw=True)
         self.assertEqual(code, 200)
         self.assertEqual(blob[:4], b"\x89PNG")
@@ -1159,7 +1163,40 @@ class P7ActorTemplates(unittest.TestCase):
         # 只改名字时不应清空档案字段
         code, a2 = http("POST", "/api/actors", body={"id": act["id"], "name": "顾总"})
         self.assertEqual((a2["actor"]["name"], a2["actor"]["genre"], a2["actor"]["voiceId"]), ("顾总", "都市", v["voiceId"]))
+        code, rc = http("GET", "/api/actors/portrait-candidates")
+        self.assertTrue([c for c in rc["candidates"] if c["filename"] == pick][0]["used"])
         http("DELETE", "/api/actors/" + act["id"])
+
+    def test_04_paid_candidates_kept_7_days(self):
+        from core.asset_library import prune_staging
+        d = tempfile.mkdtemp(dir=TMP)
+        old = time.time() - 3 * 86400
+        for fn in ("portrait_a.png", "voice_vd_a.wav", "stg_clip.mp4"):
+            fp = os.path.join(d, fn)
+            open(fp, "wb").write(b"x")
+            os.utime(fp, (old, old))
+        prune_staging(d)
+        self.assertEqual(sorted(os.listdir(d)), ["portrait_a.png", "voice_vd_a.wav"])
+
+    def test_05_single_image_fallback_when_n_unsupported(self):
+        import core.bailian_media as bm
+        calls = []
+
+        def fake_post(url, body, key, timeout=180):  # noqa: ARG001
+            calls.append(body["parameters"]["n"])
+            if body["parameters"]["n"] > 1:
+                raise RuntimeError("百炼接口 HTTP 400：InvalidParameter n must be 1")
+            return {"output": {"choices": [{"message": {"content": [{"image": "http://x/1.png"}]}}]}}
+
+        orig = (bm._post, bm._download)
+        try:
+            bm._post, bm._download = fake_post, (lambda u, timeout=120: b"png")
+            out = bm.generate_images("x", n=4, seed=10, cfg={"api_key": "k", "base": "http://x", "image_model": "m",
+                                                           "voice_model": "v"})
+        finally:
+            bm._post, bm._download = orig
+        self.assertEqual(len(out), 4)
+        self.assertEqual(calls, [4, 1, 1, 1, 1])
 
 
 def load_tests(loader, standard_tests, pattern):  # noqa: ARG001

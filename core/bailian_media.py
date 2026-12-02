@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_BASE = "https://dashscope.aliyuncs.com/api/v1/services"
-DEFAULT_IMAGE_MODEL = "qwen-image-2.0-pro"
+DEFAULT_IMAGE_MODEL = "qwen-image-3.0"  # 北京原价 ¥0.18/张、RPM 20（2.0-pro 为 ¥0.5/张、RPM 2）
 DEFAULT_VOICE_MODEL = "qwen-audio-3.1-tts-flash"
 
 PORTRAIT_SIZE = "1080*1440"
@@ -137,18 +137,34 @@ def generate_images(prompt, n=4, size=PORTRAIT_SIZE, negative_prompt="", seed=No
         params["negative_prompt"] = negative_prompt[:500]
     if isinstance(seed, int) and not isinstance(seed, bool):
         params["seed"] = max(0, min(2147483647, seed))
-    data = _post(f"{cfg['base']}/aigc/multimodal-generation/generation", {
-        "model": cfg["image_model"],
-        "input": {"messages": [{"role": "user", "content": content}]},
-        "parameters": params,
-    }, cfg["api_key"])
-    urls = []
-    for ch in (data.get("output") or {}).get("choices") or []:
-        for part in ((ch.get("message") or {}).get("content") or []):
-            if part.get("image"):
-                urls.append(part["image"])
-    if not urls:
-        raise RuntimeError(f"百炼没有返回图片：{json.dumps(data, ensure_ascii=False)[:300]}")
+    def _call(p):
+        data = _post(f"{cfg['base']}/aigc/multimodal-generation/generation", {
+            "model": cfg["image_model"],
+            "input": {"messages": [{"role": "user", "content": content}]},
+            "parameters": p,
+        }, cfg["api_key"])
+        found = []
+        for ch in (data.get("output") or {}).get("choices") or []:
+            for part in ((ch.get("message") or {}).get("content") or []):
+                if part.get("image"):
+                    found.append(part["image"])
+        if not found:
+            raise RuntimeError(f"百炼没有返回图片：{json.dumps(data, ensure_ascii=False)[:300]}")
+        return found
+
+    try:
+        urls = _call(params)
+    except RuntimeError as e:
+        # 个别模型不支持单次多张：参数校验失败时不计费，改为逐张请求（总价不变）
+        if params["n"] > 1 and "InvalidParameter" in str(e):
+            urls = []
+            for k in range(params["n"]):
+                one = dict(params, n=1)
+                if "seed" in one:
+                    one["seed"] = (one["seed"] + k) % 2147483647
+                urls += _call(one)[:1]
+        else:
+            raise
     return [_download(u) for u in urls]
 
 

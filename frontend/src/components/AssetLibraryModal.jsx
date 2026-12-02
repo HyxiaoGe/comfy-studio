@@ -69,6 +69,25 @@ async function postJson(url, body) {
   return readJson(r);
 }
 
+const DRAFT_KEY = 'comfy_studio_actor_draft_v1';
+
+function loadDraft() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+    return d && typeof d === 'object' ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearDraft() {
+  try {
+    localStorage.removeItem(DRAFT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 const GENDERS = ['男', '女'];
 const AGE_GROUPS = ['少年', '青年', '中年', '老年'];
 
@@ -150,7 +169,29 @@ function ActorForm({
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
   const [source, setSource] = useState(aiAvailable ? 'ai' : 'video'); // ai | video | upload
   const [candidates, setCandidates] = useState([]);
+  const [recent, setRecent] = useState([]);
   const [editPrompt, setEditPrompt] = useState('');
+
+  const loadRecent = () =>
+    fetch('/api/actors/portrait-candidates')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setRecent(d.candidates || []))
+      .catch(() => {});
+
+  useEffect(() => {
+    loadRecent();
+  }, []);
+
+  // 表单草稿自动保存：刷新页面后可以继续，不丢已经填好的内容和已选的候选图
+  useEffect(() => {
+    try {
+      const { imageBase64, ...rest } = form;
+      const hasContent = rest.name || rest.appearance || rest.imageFilename || rest.audioFilename || rest.persona;
+      if (hasContent) localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...rest, imageUrl: imageBase64 ? '' : rest.imageUrl }));
+    } catch {
+      // ignore quota errors
+    }
+  }, [form]);
   const [staged, setStaged] = useState(null);
   const [busy, setBusy] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -262,7 +303,8 @@ function ActorForm({
         ref_image_filename: mode === 'edit' ? form.imageFilename : undefined,
       });
       setCandidates(res.candidates || []);
-      pushToast(`已生成 ${res.candidates?.length || 0} 张候选，点一张选为定妆照`, 'success');
+      loadRecent();
+      pushToast(`已生成 ${res.candidates?.length || 0} 张候选，点一张选为定妆照（7 天内都能在「最近生成」里找回）`, 'success');
     } catch (e) {
       pushToast(`生成失败：${e.message}`, 'error');
     } finally {
@@ -334,6 +376,7 @@ function ActorForm({
         body: JSON.stringify(body),
       });
       const data = await readJson(r);
+      clearDraft();
       pushToast(`已保存演员「${data.actor.name}」`, 'success');
       onSaved?.(data.actor);
     } catch (e) {
@@ -450,6 +493,34 @@ function ActorForm({
                     </button>
                   );
                 })}
+              </div>
+            ) : null}
+            {recent.filter((r) => !candidates.some((c) => c.filename === r.filename)).length ? (
+              <div className="space-y-1">
+                <span className="text-[10.5px] text-slate-500">最近 7 天生成过的候选（刷新也不会丢，点一张直接用，不再花钱）</span>
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {recent
+                    .filter((r) => !candidates.some((c) => c.filename === r.filename))
+                    .map((c) => {
+                      const picked = form.imageFilename === c.filename;
+                      return (
+                        <button
+                          key={c.filename}
+                          type="button"
+                          title={c.used ? '已被某个演员用作定妆照' : ''}
+                          onClick={() => patch({ imageFilename: c.filename, imageUrl: c.url, imageBase64: '' })}
+                          className={`relative shrink-0 w-16 aspect-[3/4] rounded-md overflow-hidden border-2 cursor-pointer ${
+                            picked ? 'border-emerald-400' : 'border-transparent hover:border-slate-500'
+                          }`}
+                        >
+                          <img src={c.url} alt="候选" loading="lazy" className="w-full h-full object-cover" />
+                          {c.used ? (
+                            <span className="absolute bottom-0 inset-x-0 bg-black/60 text-[9px] text-slate-300 text-center">已用</span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                </div>
               </div>
             ) : null}
           </div>
@@ -707,7 +778,15 @@ function ActorForm({
       <div className="flex items-center justify-end gap-2">
         <button
           type="button"
-          onClick={onCancel}
+          onClick={() => {
+            if (
+              (form.imageFilename || form.audioFilename) &&
+              !window.confirm('放弃这个未保存的演员？（生成过的候选图 7 天内仍可在「最近生成」里找回）')
+            )
+              return;
+            clearDraft();
+            onCancel?.();
+          }}
           className="rounded-lg border border-slate-700 bg-[#111827] hover:bg-slate-800 px-3 py-1.5 text-xs text-slate-300 cursor-pointer"
         >
           取消
@@ -850,6 +929,11 @@ export default function AssetLibraryModal({
   const [meta, setMeta] = useState({ templates: [], genres: [], roleTypes: [], aiAvailable: false });
   const [genreFilter, setGenreFilter] = useState('全部');
   const [showTemplates, setShowTemplates] = useState(false);
+  const [draft, setDraft] = useState(null);
+
+  useEffect(() => {
+    if (open && !formInit) setDraft(loadDraft());
+  }, [open, formInit]);
   const { playingKey, toggle } = useAudioPreview();
 
   useEffect(() => {
@@ -947,6 +1031,32 @@ export default function AssetLibraryModal({
                 />
               ) : (
                 <div className="space-y-2">
+                  {draft ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100">
+                      <span className="flex-1">
+                        有一个未保存的演员草稿：{draft.name || '未命名'}
+                        {draft.imageFilename ? '（已选定妆照）' : ''}
+                        {draft.audioFilename ? '（已设计音色）' : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFormInit(draft)}
+                        className="rounded-md bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        继续编辑
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearDraft();
+                          setDraft(null);
+                        }}
+                        className="rounded-md border border-slate-600 px-2 py-1 text-[11px] text-slate-300 cursor-pointer"
+                      >
+                        丢弃
+                      </button>
+                    </div>
+                  ) : null}
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"

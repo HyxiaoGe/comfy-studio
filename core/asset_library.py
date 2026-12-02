@@ -147,13 +147,19 @@ def seed_assets(store, assets_root, presets_sfx_dir, images_dir, audio_dir):
     return report
 
 
-def prune_staging(staging_dir, max_age_sec=86400):
+# 花钱生成的 AI 候选（定妆照 / 设计音色 / 画风对比）保留更久，避免没入库就被清掉
+PAID_STAGING_PREFIXES = ("portrait_", "stylecmp_", "voice_vd_")
+PAID_STAGING_MAX_AGE = 7 * 86400
+
+
+def prune_staging(staging_dir, max_age_sec=86400, paid_max_age_sec=PAID_STAGING_MAX_AGE):
     removed = 0
     if not staging_dir or not os.path.isdir(staging_dir):
         return 0
-    cutoff = time.time() - max_age_sec
+    now = time.time()
     for fn in os.listdir(staging_dir):
         fp = os.path.join(staging_dir, fn)
+        cutoff = now - (paid_max_age_sec if fn.startswith(PAID_STAGING_PREFIXES) else max_age_sec)
         try:
             if os.path.isfile(fp) and os.path.getmtime(fp) < cutoff:
                 os.remove(fp)
