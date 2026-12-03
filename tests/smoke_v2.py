@@ -1008,7 +1008,7 @@ class P6OssRelay(unittest.TestCase):
             orl.download_to, orl.delete_object = orig
 
     def test_03_server_falls_back_to_tunnel(self):
-        import server as srv
+        from studio import runner as srv, state
 
         class _Mgr:
             def is_tunnel_url(self, url):  # noqa: ARG002
@@ -1017,9 +1017,9 @@ class P6OssRelay(unittest.TestCase):
             def remote_exec(self, cmd, timeout=300):  # noqa: ARG002
                 return 255, "", "ssh: connect failed"
 
-        orig = (srv.gpu_mgr, srv.oss_relay_available, srv.download_outputs)
+        orig = (state.gpu_mgr, srv.oss_relay_available, srv.download_outputs)
         try:
-            srv.gpu_mgr = _Mgr()
+            state.gpu_mgr = _Mgr()
             srv.oss_relay_available = lambda: True
             srv.download_outputs = lambda *a, **k: ["/tmp/fallback.mp4"]
             job = {"shot_states": [{"stage": "finished"}]}
@@ -1028,7 +1028,7 @@ class P6OssRelay(unittest.TestCase):
                              ["/tmp/fallback.mp4"])
             self.assertIn("回退 SSH 隧道", job["transfer_note"])
         finally:
-            srv.gpu_mgr, srv.oss_relay_available, srv.download_outputs = orig
+            state.gpu_mgr, srv.oss_relay_available, srv.download_outputs = orig
 
 
 class FakeBailian:

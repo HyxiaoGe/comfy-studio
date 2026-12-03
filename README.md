@@ -1,61 +1,91 @@
-# Comfy Studio (ComfyUI 批量生图与分镜出片流水线)
+# Comfy Studio
 
-基于本地 ComfyUI API 的轻量级批量生图与短视频分镜生产工坊。后端要求 Python 3.11+，依赖见 `requirements.txt`，专为消费级显卡（如 RTX 3060 12GB）的显存安全串行调度与快速出片优化。
+基于 ComfyUI 的 AI 短剧分镜工作台：一句话创意 → 分镜剧本 → 角色锁脸视频（MiniMax H3 Ref2VA / 百炼万相）→ 字幕、配音、配乐合成成片。
+内置导演助手 Agent、剧组资产库（演员 / 音效）和本地 3060 + 云端 AutoDL 4090 的双算力切换。
 
 ## 目录结构
 
 ```text
 comfy-studio/
-├── core/                      # 核心引擎（纯标准库，CLI 与 Web 服务共用）
-│   ├── comfy_client.py        # ComfyUI HTTP API 通信、节点自动识别与产物下载
-│   ├── image_runner.py        # 批量生图流水线
-│   └── video_runner.py        # 批量分镜视频生成与 FFmpeg 无损拼接
-├── workflows/                 # ComfyUI Export (API) 导出的工作流模板
-│   ├── sdxl_image_api.json    # SDXL 批量生图工作流
-│   └── minimax_h3_video.json  # MiniMax H3 图/文生视频工作流（已默认开启 8 步加速与 5s 时长）
-├── presets/                   # 分镜脚本与批量任务配置清单
-│   ├── kitchen_cat_images.json
-│   └── kitchen_cat_shots.json
-├── web/                       # Web 控制台前端
-│   └── index.html
-├── server.py                  # 本地 Web 工作台与 HTTP API 服务（默认端口 8899）
-└── outputs/                   # 生成结果目录（已加入 .gitignore）
+├── server.py              # 入口：解析参数、初始化存储与算力管理器、启动 HTTP 服务（默认端口 8899）
+├── studio/                # Web 服务层
+│   ├── config.py          # 路径与常量（路径会在启动时按参数重设，见文件头说明）
+│   ├── state.py           # 共享状态：任务表、队列、锁、存储 / 算力管理器单例
+│   ├── jobs.py            # 任务创建与对外视图
+│   ├── runner.py          # 后台 worker：调用 ComfyUI / 百炼、上传下载、成片合成
+│   ├── compiler.py        # 中文分镜 → 英文提示词的编译钩子、项目规则包
+│   ├── assets.py          # 演员 / 音效视图、AI 定妆照与音色候选、单镜混音
+│   ├── agent.py           # 导演 Agent 的服务端上下文
+│   ├── health.py          # 健康检查与算力状态
+│   ├── common.py          # 文件名校验、素材路径解析等小工具
+│   ├── http_base.py       # 路由装饰器、分发、JSON / 文件响应
+│   ├── handler.py         # 组合各路由 mixin
+│   └── routes/            # HTTP 接口，按业务分组（projects / jobs / llm / assets / agent / gpu / media）
+├── core/                  # 引擎能力，不依赖 Web 层（可单独用于命令行）
+│   ├── comfy_client.py    # ComfyUI API、能力探测、产物下载
+│   ├── video_runner.py    # 视频提示词拼装（H3 / 万相）与工作流构建
+│   ├── llm_client.py      # 分镜生成、增量编译、旁白、配乐建议
+│   ├── director_agent.py  # 导演 Agent（function calling 循环与渲染护栏）
+│   ├── prompt_lib.py      # 提示词库加载器（prompts/*.toml）
+│   ├── prompt_rules.py    # 提示词确定性净化、台词时长估算
+│   ├── ffmpeg_composer.py # 成片合成、字幕、混音
+│   ├── gpu_manager.py     # AutoDL 开关机、SSH 隧道、闲置看门狗
+│   ├── storage.py         # SQLite 存储
+│   └── …                  # TTS、百炼、OSS 中转、资产库等
+├── prompts/               # 提示词模板与改写规则（TOML），见 prompts/README.md
+├── frontend/              # React + Vite 前端源码，构建产物输出到 web/dist/
+├── web/index.html         # 旧版单文件前端（web/dist 不存在时的兜底页面）
+├── workflows/             # ComfyUI 导出的 API 格式工作流
+├── presets/               # 演员模板、种子音效、命令行示例清单
+├── tests/                 # 单元测试、提示词快照、后端冒烟测试
+├── docs/                  # 设计规格
+└── outputs/               # 生成结果与 studio.db（已 gitignore）
 ```
 
 ## 快速开始
 
-### 1. 启动 Web 生图工作台
-后端通过 HTTP 调用 ComfyUI，可以运行在任意一台机器上（dev 服务器由 systemd 托管）：
+要求 Python 3.11+、Node.js（构建前端）和 FFmpeg。后端通过 HTTP 调用 ComfyUI，可以和 ComfyUI 不在同一台机器上。
 
 ```bash
-python3 -m venv .venv            # 本机没有 3.11+ 可用 uv venv --python 3.12 .venv
+python3 -m venv .venv                 # 本机没有 3.11+ 时可用 uv venv --python 3.12 .venv
 .venv/bin/pip install -r requirements.txt
+cp .env.example .env                  # 填 DeepSeek / 百炼等 Key，全部可选
+npm --prefix frontend ci && npm --prefix frontend run build
 .venv/bin/python server.py
 ```
 
 启动后访问 `http://127.0.0.1:8899`，在顶栏「算力管理」里配置本地 ComfyUI 地址。
 
-### 测试
+前端开发时可以另开 `npm --prefix frontend run dev`，Vite 会把 `/api` 等请求代理到 8899 端口。
+
+## 测试
+
 ```bash
-.venv/bin/python -m unittest tests.test_prompt_lib tests.test_prompt_snapshots   # 提示词库与快照（秒级）
-.venv/bin/python -m tests.smoke_v2                         # 后端冒烟（启动隔离服务，约 15 秒）
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pyflakes server.py studio/
+.venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots   # 秒级
+.venv/bin/python -m tests.smoke_v2      # 后端冒烟：在临时目录启动隔离服务，约 15 秒
 ```
+
 提示词输出有意变更时，用 `UPDATE_SNAPSHOTS=1` 重新生成快照，并在提交前检查 `tests/snapshots/` 的 diff。
 
-### 提示词
-所有提示词模板与改写规则在 `prompts/` 目录（TOML），按「基础层 + 项目启用的规则包」合并，写法见 [prompts/README.md](prompts/README.md)。
+## 开发约定
 
-### 2. 命令行批量生图
+- **新增接口**：写进 `studio/routes/` 对应模块，用 `@get("/api/xxx")` / `@post(...)` / `@delete(...)` 装饰器注册；前缀路由加 `prefix=True`，方法接收前缀之后的部分。
+- **共享状态**：`config` 里的路径、`state.store` / `state.gpu_mgr` 会在启动时重新赋值，必须写成 `config.OUT_DIR`、`state.store` 这样的属性访问，不能按名字 import。`tests/test_structure.py` 会检查这一点。
+- **分层**：`core/` 不能 import `studio/`。
+- **提示词**：不要在代码里写提示词句子或改写正则，放进 `prompts/`；只对某部剧成立的规则写成规则包。见 [prompts/README.md](prompts/README.md)。
+- **依赖**：服务依赖写进 `requirements.txt` 并锁定版本，开发工具写进 `requirements-dev.txt`。
+
+## 部署
+
+推送到 `main` 后，GitHub Actions（`.github/workflows/deploy.yml`）在 dev 服务器上依次执行：建 venv、语法检查、pyflakes、单元测试，全部通过后拉取代码、构建前端，再重启 systemd 服务并检查 `/api/health`。
+
+## 命令行工具
+
+`core/` 下的流水线也可以脱离 Web 服务单独运行：
+
 ```bash
-D:\ComfyUI\python_embeded\python.exe -m core.image_runner --images presets/kitchen_cat_images.json
+.venv/bin/python -m core.image_runner --images presets/kitchen_cat_images.json   # 批量生图
+.venv/bin/python -m core.video_runner --shots presets/kitchen_cat_shots.json     # 批量分镜视频 + FFmpeg 拼接
 ```
-
-### 3. 命令行批量生成分镜视频并自动拼接
-```bash
-D:\ComfyUI\python_embeded\python.exe -m core.video_runner --shots presets/kitchen_cat_shots.json
-```
-
-## 关键调优说明（针对 RTX 3060 12GB）
-* **单队列串行执行**：所有生图与视频分镜任务按队列顺序执行，避免并行推理导致 12GB 显存溢出（OOM）。
-* **MiniMax H3 加速配置**：`workflows/minimax_h3_video.json` 已默认启用 `turbo_mode=true`（8 步蒸馏 LoRA）并将单段时长设为 `5.0s`，兼顾动作连贯度与出片效率。
-* **FFmpeg 自动拼接**：视频流水线会在 `outputs/videos/<任务名>/` 下按独立子目录隔离产物，避免多轮测试时旧文件覆盖或误拼接。

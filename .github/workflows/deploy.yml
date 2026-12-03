@@ -16,9 +16,10 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv .venv || { echo "::error::python3 -m venv 失败，请在服务器上执行 sudo apt install python3-venv"; exit 1; }
-          .venv/bin/pip install --quiet --disable-pip-version-check -r requirements.txt
-          .venv/bin/python -m py_compile server.py core/*.py
-          .venv/bin/python -m unittest tests.test_prompt_lib tests.test_prompt_snapshots
+          .venv/bin/pip install --quiet --disable-pip-version-check -r requirements-dev.txt
+          .venv/bin/python -m py_compile server.py core/*.py studio/*.py studio/routes/*.py
+          .venv/bin/python -m pyflakes server.py studio/
+          .venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots
       - name: Pull & build on dev server
         run: |
           set -euo pipefail
