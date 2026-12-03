@@ -282,6 +282,8 @@ export default function StepOneScript({
     if (!outlineEditingRef.current) {
       setOutlineText(shots.map((s) => (s.narration || '').replace(/\n+/g, ' ').trim()).join('\n'));
     }
+    // shotsOutlineKey 由 shots 的旁白派生：只在旁白变化时重排大纲，其他字段变化不打断正在编辑的大纲
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shotsOutlineKey, viewMode]);
 
   useEffect(() => {

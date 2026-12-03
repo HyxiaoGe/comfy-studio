@@ -64,9 +64,17 @@ npm --prefix frontend ci && npm --prefix frontend run build
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pyflakes server.py studio/
 .venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots tests.test_project_sync tests.test_runner   # 秒级
-node tests/project_sync.mjs && node tests/dialogue_roundtrip.mjs                  # 前端纯函数
+npm --prefix frontend run lint && npm --prefix frontend test                   # 前端 ESLint 与纯函数测试
 .venv/bin/python -m tests.smoke_v2      # 后端冒烟：在临时目录启动隔离服务，约 15 秒
 ```
+
+浏览器端到端测试（本机需要安装 Google Chrome，约 1 分钟；不在 CI 里跑，改前端后请在本机跑一遍）：
+
+```bash
+npm --prefix frontend run build && npm --prefix frontend run e2e
+```
+
+E2E 会在临时目录启动隔离服务、假 ComfyUI 和假大模型，覆盖项目编辑与自动保存、加删镜与排序、并发写入、步骤切换、批量出片（含单镜失败与补全）、导演助手改戏。
 
 提示词输出有意变更时，用 `UPDATE_SNAPSHOTS=1` 重新生成快照，并在提交前检查 `tests/snapshots/` 的 diff。
 

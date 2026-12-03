@@ -781,13 +781,16 @@ class P4DirectorAgent(unittest.TestCase):
 class FakeComfy:
     """最小假 ComfyUI：/prompt 排队、后台串行“渲染”并经 /ws 推送进度、/view 慢速回传视频。"""
 
-    def __init__(self, video_path, render_sec=1.2, download_sec=1.5, steps=4, fail_ordinals=()):
+    def __init__(self, video_path, render_sec=1.2, download_sec=1.5, steps=4, fail_ordinals=(), fail_marker=None):
         import base64 as _b64
         import hashlib as _hl
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.video = open(video_path, "rb").read()
         self.render_sec, self.download_sec, self.steps = render_sec, download_sec, steps
         self.fail_ordinals = set(fail_ordinals)  # 第几个提交的 prompt（从 1 开始）执行报错
+        self.fail_marker = fail_marker            # 工作流里包含该字符串的 prompt 执行报错
+        self.failing = set()
+        self.marker_failed = False
         self.order = []         # 提交顺序的 pid
         self.finished = {}      # pid -> 渲染完成时间
         self.submits = {}       # pid -> ts
@@ -872,6 +875,10 @@ class FakeComfy:
                     with fake.lock:
                         fake.submits[pid] = time.time()
                         fake.order.append(pid)
+                        if (fake.fail_marker and fake.fail_marker in json.dumps(data.get("prompt") or {})
+                                and not fake.marker_failed):
+                            fake.failing.add(pid)
+                            fake.marker_failed = True  # 只失败一次，用来测试「补全缺视频」重跑
                         fake.queue.append((pid, data.get("prompt") or {}))
                     self._j({"prompt_id": pid, "number": len(fake.submits)})
                 elif path == "/queue":
@@ -924,7 +931,7 @@ class FakeComfy:
             self._send({"type": "executing", "data": {"node": None, "prompt_id": pid}})
             with self.lock:
                 self.finished[pid] = time.time()
-                if self.order.index(pid) + 1 in self.fail_ordinals:
+                if self.order.index(pid) + 1 in self.fail_ordinals or pid in self.failing:
                     self.history[pid] = {"status": {"status_str": "error", "completed": False,
                                                     "messages": [["execution_error", {"exception_message": "CUDA out of memory"}]]},
                                          "outputs": {}}
