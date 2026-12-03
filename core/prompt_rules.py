@@ -1,25 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-MiniMax H3 Ref2VA 底层英文提示词的确定性净化规则（纯标准库，可单测）。
+MiniMax H3 Ref2VA 底层英文提示词的确定性净化规则。
 无论提示词来自大模型编译器、导演 Agent 还是用户手改，送进 ComfyUI 前都可再过一遍：
-- `Audio:` 段只保留物理环境音 / Foley（剔除 speech / dialogue / chatter / murmur / no speech）
-- 非摊位场景禁写 crepe / griddle / street stall，避免误触 video_runner.STALL_GRIDDLE_RE
-- 按对白词数 / 字数自动上调秒数，防止尾音被截断
+- `Audio:` 段只保留物理环境音 / Foley（词表见 prompts/base/rules.toml [audio]）
+- 执行 stage = "llm_output" 的改写规则（如规则包 hutong_jianbing 的 crepe → jianbing）
+- 按对白词数 / 字数自动上调秒数，防止尾音被截断（参数见 [pacing]）
 - 把 prompt 中出现的演员中文名替换为 [Character N] 占位符
 """
 
 import math
 import re
 
-FORBIDDEN_AUDIO_RE = re.compile(
-    r"\b(?:no\s+speech|speech|speaking|spoken|dialogues?|dialog|chatter(?:ing)?|murmur(?:s|ing)?|"
-    r"talk(?:s|ing)?|conversation|voices?|narration|voice[- ]?over)\b",
-    flags=re.I,
-)
+from core.prompt_lib import get_prompts
+
 AUDIO_CLAUSE_RE = re.compile(r"(Audio\s*[:：])(.*)$", flags=re.I | re.S)
-STALL_SCENE_ZH_RE = re.compile(r"摊|铁板|街边|路边|夜市|小吃车|推车")
-JIANBING_EN = "crispy golden Beijing jianbing"
 
 DIALOGUE_SPLIT_RE = re.compile(r"\s*(?:\||\n)+\s*")
 DIALOGUE_HEAD_RE = re.compile(r"^([^:：]{1,64}?)\s*[:：]\s*(.*)$", flags=re.S)
@@ -27,8 +22,9 @@ CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 EN_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’-]*")
 
 
-def sanitize_audio_clause(video_prompt):
-    """净化 `Audio:` 段：剔除人声相关描述，删空后补 `ambient room tone`。"""
+def sanitize_audio_clause(video_prompt, rule_packs=()):
+    """净化 `Audio:` 段：剔除人声相关描述，删空后补兜底音效（默认 ambient room tone）。"""
+    ps = get_prompts(rule_packs)
     vp = (video_prompt or "").strip()
     if not vp:
         return vp
@@ -39,32 +35,21 @@ def sanitize_audio_clause(video_prompt):
     label = "Audio:"
     body = m.group(2).strip().rstrip(".")
     items = [x.strip() for x in re.split(r"\s*[,;，；]\s*", body) if x.strip()]
-    kept = [it for it in items if not FORBIDDEN_AUDIO_RE.search(it)]
-    audio = ", ".join(kept) if kept else "ambient room tone"
+    forbidden = ps.regex("audio.llm_forbidden")
+    kept = [it for it in items if not forbidden.search(it)]
+    audio = ", ".join(kept) if kept else ps.get("audio.llm_fallback")
     sep = " " if head else ""
     return f"{head}{sep}{label} {audio}".strip()
 
 
+def apply_llm_output_rules(text, scene_hint="", rule_packs=(), warnings=None):
+    """执行 stage = "llm_output" 的改写规则组（基础层 + 项目启用的规则包）。"""
+    return get_prompts(rule_packs).rewrite("llm_output", text or "", scene=scene_hint, warnings=warnings)
+
+
 def fix_crepe(text, scene_zh=""):
-    """非摊位场景（中文画面里不含 摊/铁板/街边/路边）时，把 crepe 改写为 jianbing，去掉 griddle / street stall。"""
-    t = text or ""
-    hint = (scene_zh or "").strip()
-    if not t or STALL_SCENE_ZH_RE.search(hint):
-        return t
-    if not hint:
-        # 旧项目或纯英文手改且无中文上下文时：若英文已明确写了 griddle / street stall 则保留摊位设定，否则仅替换 crepe
-        if re.search(r"\bgriddles?\b|\bstreet\s+stalls?\b", t, flags=re.I):
-            return t
-        t = re.sub(r"\b(?:jianbing\s+)?crepes?\b", JIANBING_EN, t, flags=re.I)
-    else:
-        t = re.sub(r"\b(?:jianbing\s+)?crepes?\b", JIANBING_EN, t, flags=re.I)
-        t = re.sub(r"\b(?:sizzling\s+|hot\s+|iron\s+)?griddles?\b", "plate", t, flags=re.I)
-        t = re.sub(r"\b(?:street|food|vendor|roadside|snack)\s+(?:stalls?|carts?)\b", "wooden table", t, flags=re.I)
-        t = re.sub(r"\bstalls?\b", "table", t, flags=re.I)
-    t = re.sub(r"(?:crispy\s+golden\s+)+(Beijing\s+jianbing)", r"crispy golden \1", t, flags=re.I)
-    t = re.sub(r"\b(Beijing jianbing)(?:\s+jianbing)+\b", r"\1", t, flags=re.I)
-    t = re.sub(r"\b(?:a|an)\s+(crispy golden Beijing jianbing)", r"a \1", t, flags=re.I)
-    return t
+    """兼容旧调用：等价于启用 hutong_jianbing 规则包执行 llm_output 规则。"""
+    return apply_llm_output_rules(text, scene_zh, rule_packs=("hutong_jianbing",))
 
 
 def split_dialogue_turns(dialogue):
@@ -100,10 +85,10 @@ def count_dialogue_load(dialogue):
 
 def recommend_duration(dialogue, current=5, max_sec=10):
     """
-    英文约 2.3~2.6 词/秒、中文约 3.2~3.8 字/秒：
-    英文 ≤12 词 → 5s，13~15 → 6s，16~18 → 7s，>18 → 8s；中文按 3.4 字/秒折算；两人接话至少 6s。
-    结果只增不减，上限 max_sec。
+    按 prompts/base/rules.toml [pacing] 估算台词需要的秒数（默认：英文 ≤12 词 → 5s，13~15 → 6s，
+    16~18 → 7s，>18 → 8s；中文按 3.4 字/秒折算；两人接话至少 6s）。结果只增不减，上限 max_sec。
     """
+    pacing = get_prompts().get("pacing")
     try:
         cur = int(round(float(current or 5)))
     except (TypeError, ValueError):
@@ -111,14 +96,14 @@ def recommend_duration(dialogue, current=5, max_sec=10):
     load = count_dialogue_load(dialogue)
     if load["turns"] == 0 or (load["en_words"] == 0 and load["zh_chars"] == 0):
         return max(1, min(max_sec, cur))
-    rec = 5
+    min_sec = int(pacing["min_sec"])
     if load["zh_chars"] > load["en_words"]:
-        rec = max(5, int(math.ceil(load["zh_chars"] / 3.4 - 1e-6)))
+        rec = max(min_sec, int(math.ceil(load["zh_chars"] / float(pacing["zh_chars_per_sec"]) - 1e-6)))
     else:
         w = load["en_words"]
-        rec = 5 if w <= 12 else 6 if w <= 15 else 7 if w <= 18 else 8
+        rec = next((int(sec) for limit, sec in pacing["en_word_steps"] if w <= limit), int(pacing["en_over_sec"]))
     if load["speakers"] >= 2 or load["turns"] >= 2:
-        rec = max(rec, 6)
+        rec = max(rec, int(pacing["multi_turn_min_sec"]))
     return max(1, min(max_sec, max(cur, rec)))
 
 
@@ -174,8 +159,8 @@ def normalize_dialogue_tags(dialogue, ref_slots):
     return " | ".join(parts)
 
 
-def enforce_h3_rules(shot, ref_slots=None):
-    """对单镜英文提示词做最终确定性净化，返回新 dict（附带 warnings 列表）。"""
+def enforce_h3_rules(shot, ref_slots=None, rule_packs=()):
+    """对单镜英文提示词做最终确定性净化，返回新 dict（附带 warnings 列表）。rule_packs 为项目启用的规则包。"""
     s = dict(shot or {})
     scene_zh = str(s.get("scene_zh") or s.get("sceneZh") or "")
     narr = str(s.get("narration") or "")
@@ -183,11 +168,9 @@ def enforce_h3_rules(shot, ref_slots=None):
     warnings = []
     prompt = replace_names_with_slots(str(s.get("prompt") or ""), ref_slots)
     vprompt = replace_names_with_slots(str(s.get("video_prompt") or s.get("videoPrompt") or ""), ref_slots)
-    new_prompt = fix_crepe(prompt, scene_hint)
-    new_vprompt = fix_crepe(vprompt, scene_hint)
-    if new_prompt != prompt or new_vprompt != vprompt:
-        warnings.append("已将非摊位场景的 crepe/griddle/stall 改写为 jianbing / table")
-    cleaned_vp = sanitize_audio_clause(new_vprompt)
+    new_prompt = apply_llm_output_rules(prompt, scene_hint, rule_packs, warnings)
+    new_vprompt = apply_llm_output_rules(vprompt, scene_hint, rule_packs, warnings)
+    cleaned_vp = sanitize_audio_clause(new_vprompt, rule_packs)
     if cleaned_vp != new_vprompt:
         warnings.append("已从 Audio 段剔除人声描述")
     dialogue = normalize_dialogue_tags(str(s.get("dialogue") or ""), ref_slots)

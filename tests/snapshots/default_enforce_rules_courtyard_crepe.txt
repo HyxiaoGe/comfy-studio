@@ -1,0 +1,11 @@
+{
+  "dialogue": "[Character 1] -> [Character 2]: This jianbing is the best thing I have eaten in a very long time, Jesse.",
+  "duration": 6,
+  "prompt": "[Character 1] eats a crepe at a table in a courtyard",
+  "scene_zh": "四合院里老白吃煎饼",
+  "video_prompt": "[Character 2] flips a crepe on the griddle. Audio: sizzling",
+  "warnings": [
+    "已从 Audio 段剔除人声描述",
+    "台词较长，秒数已从 5s 自动调到 6s"
+  ]
+}

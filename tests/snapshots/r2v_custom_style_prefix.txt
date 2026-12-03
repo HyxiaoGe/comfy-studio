@@ -3,7 +3,7 @@ subject_definitions:
 <Audio 1> is the voice-timbre reference for <Subject 1> (S1), containing a spoken Chinese vocal layer.
 
 summary:
-[reference generation + audio reference] The target video shows <Subject 1> interacting in a live-action scene, using <Audio 1> as the vocal timbre reference for synchronized on-screen lip-synced dialogue.
+[reference generation + audio reference] The target video shows <Subject 1> interacting in a stylized 3D-rendered scene, using <Audio 1> as the vocal timbre reference for synchronized on-screen lip-synced dialogue.
 
 retention_analysis:
 <Subject 1> (appears in [Shot 1]): fully_preserved - exact facial identity, head proportions, and clothing from <Picture 1> are retained without blending.

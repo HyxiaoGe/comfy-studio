@@ -1,0 +1,64 @@
+# 规则包：《胡同煎饼奇遇》（老北京胡同 + 街头煎饼摊 + 绝命毒师同人角色）
+# 这些规则都是为这部剧的场景踩坑得来的，只对启用了本规则包的项目生效。
+# 迁移说明：规则包机制上线前创建的项目会自动启用本包，保证旧项目的提示词逐字不变。
+
+[pack]
+name = "胡同煎饼"
+description = "街头煎饼摊锚定（站在摊位旁不走过头）、非摊位场景 crepe → jianbing、老白/小粉/叮叮叔示例词"
+
+# ---- 示例词：换回本剧的角色与道具 ----
+[examples]
+silent_partner = "（如叮叮叔狂按铜铃）"
+audio_foley = "crisp metallic brass desk bell ringing, courtyard breeze"
+persona_voice = "（贴合角色原本性格口癖，例如老白严谨冷幽默、小粉美式街头口语 Yo Mr. White 等）"
+gaze_target = "（如摊位食物）"
+fixed_prop_rule = "若围绕固定摊位/台面/道具交谈，人物必须停步驻足在摊位旁（`standing right beside the stall`），运镜选 `static` 或 `zoom_in`，严禁边说边往前走过头把摊位甩在身后！"
+background = "blurred Beijing hutong gray brick wall in background"
+extras = "路人/摊主"
+subtitle_two_speakers = "老白：… / 小粉：…"
+
+# ---- 编译铁律：煎饼的英文写法 ----
+[[llm.iron_rules]]
+id = "jianbing_naming"
+insert_before = "anti_truncation"
+text = "非街头摊位场景（四合院、室内、律所等）提到煎饼时，英文一律写 `crispy golden Beijing jianbing`，严禁写 crepe / griddle / street stall。"
+
+# ---- 有台词时站在摊位旁，不要边说边走过头 ----
+# 本剧的旧行为：只要画面里有任何固定道具（含桌子），都写成 "beside the stall"
+[[rewrite]]
+id = "hold_at_stall"
+stage = "speech_framing"
+insert_before = "hold_at_fixed_prop"
+rules = [
+  { pattern = '\b(?:stepping\s+forward|walking\s+(?:forward|slowly|toward|along|down|past)|strolling(?:\s+past)?)\b', replace = "standing stationary right beside the stall", only_if = { text = '\b(?:stall|cart|griddle|vendor|counter|table|stove|pan|wok|crepe|desk|bench|window|booth|stand|shop)\b' } },
+]
+
+[[anchor]]
+id = "street_stall"
+insert_before = "fixed_table"
+match = '\b(?:stall|cart|griddle|vendor|stove|pan|wok|crepe)\b'
+prop_label = "the stall"
+hold_single = " The character remains standing right beside the stall throughout the entire shot without walking past it, keeping the sizzling griddle clearly visible in the foreground."
+hold_group = " They remain standing right beside the stall throughout the entire shot without walking past it, keeping the sizzling griddle clearly visible in the foreground."
+gaze_first = "leans slightly toward the sizzling griddle watching the food being made and glances at {{partner}} without looking into the camera lens"
+gaze_next = "looks down at the steaming food on the stall and turns excitedly toward {{partner}} without looking into the camera lens"
+
+# ---- LLM 输出：非摊位场景把 crepe 改成 jianbing，避免误触上面的摊位锚点 ----
+[[rewrite]]
+id = "jianbing_outside_stall"
+stage = "llm_output"
+warning = "已将非摊位场景的 crepe/griddle/stall 改写为 jianbing / table"
+skip_if = [
+  { scene = '摊|铁板|街边|路边|夜市|小吃车|推车' },
+  # 旧项目没有中文画面、英文里又明确写了摊位时，保留摊位设定
+  { scene_empty = true, text = '\bgriddles?\b|\bstreet\s+stalls?\b' },
+]
+rules = [
+  { pattern = '\b(?:jianbing\s+)?crepes?\b', replace = "crispy golden Beijing jianbing" },
+  { pattern = '\b(?:sizzling\s+|hot\s+|iron\s+)?griddles?\b', replace = "plate", only_if = { scene_empty = false } },
+  { pattern = '\b(?:street|food|vendor|roadside|snack)\s+(?:stalls?|carts?)\b', replace = "wooden table", only_if = { scene_empty = false } },
+  { pattern = '\bstalls?\b', replace = "table", only_if = { scene_empty = false } },
+  { pattern = '(?:crispy\s+golden\s+)+(Beijing\s+jianbing)', replace = 'crispy golden \1' },
+  { pattern = '\b(Beijing jianbing)(?:\s+jianbing)+\b', replace = '\1' },
+  { pattern = '\b(?:a|an)\s+(crispy golden Beijing jianbing)', replace = 'a \1' },
+]

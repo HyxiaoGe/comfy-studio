@@ -13,6 +13,8 @@ import re
 import sys
 import uuid
 
+from core.prompt_lib import get_prompts
+
 from core.comfy_client import (
     DEFAULT_SERVER,
     download_outputs,
@@ -166,29 +168,15 @@ def map_ref_character_tokens(text, ref_labels=None, target="kontext_multi"):
 
 def _sanitize_kontext_scene_prompt(raw_prompt, ref_count=1, ref_labels=None):
     """清理干扰参考图外貌/姿态的旧词，并采用 Change-First + Identity-Lock 结构构造 Kontext 编辑指令。"""
+    ps = get_prompts()
+    kt = ps.get("kontext")
     clean = (raw_prompt or "").strip().rstrip(" ,.")
     if not clean:
-        return "Keep the exact same person or people from the reference image unchanged in natural daylight."
+        return ps.t("kontext.empty")
 
-    # 去掉 SDXL 文生图遗留的通用穿搭词与“双手插兜并排罚站”词，避免锁死肢体或覆盖参考图服饰
-    clean = re.sub(
-        r"\b(?:wearing|in)\s+(?:an?\s+)?(?:oversized\s+)?hoodie\b",
-        "",
-        clean,
-        flags=re.I,
-    )
-    clean = re.sub(
-        r"\bwith\s+(?:both\s+)?(?:their\s+|his\s+|her\s+)?hands?\s+in\s+(?:their\s+|his\s+|her\s+)?pockets?\b",
-        "with natural relaxed hand gestures",
-        clean,
-        flags=re.I,
-    )
-    clean = re.sub(
-        r"\bfrom\s+the\s+reference\s+images?\b",
-        "",
-        clean,
-        flags=re.I,
-    )
+    # 去掉 SDXL 文生图遗留的通用穿搭词与“双手插兜并排罚站”词（规则见 prompts/base/image_kontext.toml）
+    for rule in kt["cleanup"]:
+        clean = re.sub(rule["pattern"], rule["replace"], clean, flags=re.I)
     target_mode = "kontext_multi" if ref_count > 1 else "kontext_single"
     clean = map_ref_character_tokens(clean, ref_labels=ref_labels, target=target_mode)
     clean = re.sub(r"\s+,", ",", clean)
@@ -196,23 +184,10 @@ def _sanitize_kontext_scene_prompt(raw_prompt, ref_count=1, ref_labels=None):
     clean = re.sub(r"\s{2,}", " ", clean).strip(" ,.")
 
     # 若用户自己已经写了完整的 Edit / Place 指令头则只补尾部身份锚定
-    has_edit_verb = bool(re.match(r"^(?:edit|place|put|transform|recreate)\b", clean, re.I))
-    action_lead = clean if has_edit_verb else f"Place the reference character(s) into a new live-action scene with natural dynamic body language and expressive faces: {clean}"
-
-    if ref_count > 1:
-        lock_tail = (
-            "Strictly preserve each character's distinct facial identity, ethnicity, age, eye color, hairstyle, "
-            "facial hair/glasses, and exact outfit from their corresponding Reference Image (Reference Image 1, "
-            "Reference Image 2, etc.) without blending or swapping features between characters or other people in the scene. "
-            "Adapt their head angles, natural hand gestures, and facial expressions organically to the action, with consistent scene lighting on all faces."
-        )
-    else:
-        lock_tail = (
-            "Strictly preserve the exact facial identity, ethnicity, age, eye color, hairstyle, glasses/facial hair, "
-            "and outfit of each person from the reference image without blending their features with background passersby or vendors, "
-            "while naturally changing their body orientation, active hand gestures, and facial expressions to match the action."
-        )
-    return f"{action_lead}. {lock_tail}"
+    has_edit_verb = bool(ps.regex("kontext.edit_verb").match(clean))
+    action_lead = clean if has_edit_verb else ps.t("kontext.place_lead", scene=clean)
+    lock_tail = kt["lock_multi"] if ref_count > 1 else kt["lock_single"]
+    return ps.t("kontext.prompt", lead=action_lead, lock=lock_tail)
 
 
 def build_kontext_workflow(

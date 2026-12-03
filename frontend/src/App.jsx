@@ -464,6 +464,7 @@ export default function App() {
           mode: targetMode,
           ref_images: activeRefs,
           dialogue_mode: activeDm,
+          project_id: source === 'home' ? '' : stateRef.current.projectId || '',
         }),
       });
       const data = await r.json();

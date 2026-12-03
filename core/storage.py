@@ -33,6 +33,21 @@ ACTOR_PROFILE_FIELDS = (
 )
 
 
+# 规则包机制上线前创建的项目所使用的规则包
+LEGACY_RULE_PACKS = ("hutong_jianbing",)
+
+
+def _clean_rule_packs(val):
+    if not isinstance(val, list):
+        return None
+    out = []
+    for p in val:
+        p = str(p or "").strip()
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
 class StudioStorage:
     """线程安全的单文件 SQLite 存储层（WAL 模式）。"""
 
@@ -174,6 +189,15 @@ class StudioStorage:
             self._conn.execute(
                 "ALTER TABLE projects ADD COLUMN dialogue_mode TEXT NOT NULL DEFAULT 'narration'"
             )
+        if "rule_packs_json" not in pcols:
+            # 提示词规则包（prompts/packs/*.toml）。新项目默认不启用任何规则包；
+            # 上线前已存在的项目都是在旧的全局规则下创建的，自动启用 LEGACY_RULE_PACKS 保证提示词不变。
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN rule_packs_json TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._conn.execute(
+                "UPDATE projects SET rule_packs_json = ?", (_json_dumps(list(LEGACY_RULE_PACKS)),)
+            )
         self._conn.commit()
 
     def close(self):
@@ -221,6 +245,7 @@ class StudioStorage:
         if not isinstance(ref_images, list):
             ref_images = []
         dialogue_mode = (row["dialogue_mode"] if "dialogue_mode" in keys else "") or "narration"
+        rule_packs = _clean_rule_packs(_json_loads(row["rule_packs_json"], [])) if "rule_packs_json" in keys else []
         return {
             "id": row["id"],
             "title": row["title"],
@@ -233,6 +258,7 @@ class StudioStorage:
             "height": row["height"],
             "shots": shots,
             "ref_images": ref_images,
+            "rule_packs": rule_packs or [],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -257,18 +283,22 @@ class StudioStorage:
             height = 768
         shots = data.get("shots") if isinstance(data.get("shots"), list) else []
         ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
+        rule_packs = _clean_rule_packs(data.get("rule_packs"))
 
         with self._lock:
             existing = self._conn.execute(
-                "SELECT created_at FROM projects WHERE id = ?", (pid,)
+                "SELECT created_at, rule_packs_json FROM projects WHERE id = ?", (pid,)
             ).fetchone()
             created_at = existing["created_at"] if existing else now
+            if rule_packs is None:
+                # 请求里没带 rule_packs（例如前端自动保存）时保留原值
+                rule_packs = _clean_rule_packs(_json_loads(existing["rule_packs_json"], [])) if existing else []
             self._conn.execute(
                 """
                 INSERT INTO projects (
                     id, title, mode, dialogue_mode, prefix, negative_prompt, seed,
-                    width, height, shots_json, refs_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    width, height, shots_json, refs_json, rule_packs_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     mode = excluded.mode,
@@ -280,11 +310,13 @@ class StudioStorage:
                     height = excluded.height,
                     shots_json = excluded.shots_json,
                     refs_json = excluded.refs_json,
+                    rule_packs_json = excluded.rule_packs_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     pid, title, mode, dialogue_mode, prefix, negative, seed,
-                    width, height, _json_dumps(shots), _json_dumps(ref_images), created_at, now,
+                    width, height, _json_dumps(shots), _json_dumps(ref_images), _json_dumps(rule_packs or []),
+                    created_at, now,
                 ),
             )
             self._conn.commit()

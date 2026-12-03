@@ -1,0 +1,150 @@
+# MiniMax H3 视频提示词模板（官方 skills/h3-prompt-writing 规范）
+#   [h3.ref2v]  Ref2VA 参考生视频，六段式
+#   [h3.base]   I2VA 首帧图生视频 / T2VA 文生视频，三段式
+# 拼装逻辑（槽位编号、对白轮次、视线朝向）在 core/video_runner.py，这里只放文本。
+# 模板变量写作 {{name}}；{{medium}} 来自 rules.toml 的 [media] 画面媒介推断。
+
+[h3.camera]
+zoom_in = "The camera pushes in with small amplitude at slow speed."
+zoom_out = "The camera pulls out with small amplitude at slow speed."
+pan_left = "The camera pans left with small amplitude at slow speed."
+pan_right = "The camera pans right with small amplitude at slow speed."
+static = "The camera holds a static shot."
+default = "The camera moves with subtle handheld breathing motion at slow speed."
+
+[h3.style]
+# 没有画风前缀时的默认画风句
+default_sentence = "The target video uses a realistic live-action 35mm film style with natural warm lighting, shallow depth of field, and authentic skin texture."
+# 画风前缀只剩否定词、清理后为空时
+empty_after_clean = "The target video uses a realistic live-action 35mm film style with natural warm lighting and shallow depth of field."
+sentence = "The target video uses a {{style}}."
+strip_negatives = ',?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos|signature|letters)\b'
+
+[h3.soundscape]
+sentence = "Natural environmental sounds of {{cue}} continue gently throughout the scene."
+# 音效描述里已经带这些动词时直接当句子用
+already_sentence = '\b(?:continues?|echoes?|fills?|sounds?|audible|throughout)\b'
+default = "Realistic environmental ambience and subtle physical foley matching the movement in the scene continue gently throughout the video."
+
+# ---------------------------------------------------------------------------
+# Ref2VA
+# ---------------------------------------------------------------------------
+
+[h3.ref2v]
+subject_def = "<Subject {{n}}> is the person in <Picture {{n}}>, preserving their exact facial structure, age, hair, headwear or glasses, and outfit."
+audio_def = "<Audio {{a}}> is the voice-timbre reference for <Subject {{c}}> ({{speaker}}), containing a spoken {{lang}} vocal layer."
+summary_audio = "[reference generation + audio reference] The target video shows {{subjects}} interacting in a {{medium}} scene, using {{audios}} as the vocal timbre reference for synchronized on-screen lip-synced dialogue."
+summary_plain = "[reference generation] The target video shows {{subjects}} interacting naturally in a {{medium}} scene with realistic environmental sound."
+retention_subject = "<Subject {{n}}> (appears in [Shot 1]): fully_preserved - exact facial identity, head proportions, and clothing from <Picture {{n}}> are retained without blending."
+retention_audio = "<Audio {{a}}>: reference - its vocal timbre, pitch, and delivery cadence guide the on-screen dialogue of <Subject {{c}}> without copying the original signal."
+
+document = '''
+subject_definitions:
+{{subjects}}
+
+summary:
+{{summary}}
+
+retention_analysis:
+{{retention}}
+
+detailed_description:
+{{style}}
+{{shot}}
+
+overall_soundscape:
+{{soundscape}}
+
+non_diegetic_music:
+N/A
+'''
+
+[h3.ref2v.framing]
+# 有台词镜头的目标景别（替换 wide / long shot）
+group = "Medium waist-up group shot"
+two = "Medium waist-up two-shot"
+single = "Medium chest-up shot"
+# 构图文本为空时
+empty_group = "A medium waist-up group shot captured from a three-quarter angle frames {{subjects}} conversing naturally within the scene"
+empty_two = "A medium waist-up two-shot captured from a three-quarter side angle frames <Subject 1> and <Subject 2> standing and conversing naturally within the scene"
+empty_single = "A medium chest-up shot captured from a three-quarter side angle frames <Subject 1> standing engaged naturally in the scene"
+# 构图文本里没点名任何角色时补上主体
+untagged_group = "Medium waist-up group shot of {{subjects}} with clear facial visibility, {{scene}}"
+untagged_two = "Medium waist-up two-shot of <Subject 1> on the left and <Subject 2> on the right with clear facial visibility, {{scene}}"
+untagged_single = "Medium chest-up shot of <Subject 1> with clear facial visibility, {{scene}}"
+
+[h3.ref2v.speech]
+# 命中场景锚点且运镜属于 anchor_camera_motions 时替换运镜句
+anchor_camera = "The camera holds a steady framing keeping {{who}} and {{prop}} clearly in view, with a subtle slow push-in."
+anchor_camera_motions = ["pan_left", "pan_right", "zoom_in"]
+who_single = "the character"
+who_group = "the characters"
+
+lead_first = "At the start of the shot,"
+lead_next = "Immediately afterward,"
+gaze_first = "watches the scene in front of them and glances naturally toward {{partner}} without looking into the camera lens"
+gaze_next = "turns naturally toward {{partner}} without looking into the camera lens"
+gaze_alone = "keeps a natural in-world eye-line on the scene in front of them without looking into the camera lens"
+voice_ref = "in the exact vocal timbre and cadence referenced from <Audio {{a}}>"
+voice_plain = "in a clear natural conversational voice"
+
+# 多人镜头里第一位说话人的肢体
+gesture_exclaim = "gestures animatedly with one hand and intense facial energy"
+gesture_calm = "tilts their head slightly with a restrained open-palm gesture"
+passive_watch = "{{gesture}} while {{others}} {{verb}} relaxed with hands down watching quietly (never pointing simultaneously)"
+verb_one = "remains"
+verb_many = "remain"
+# 多人镜头里后续接话人的肢体
+follow_up_body = "nods naturally with composed, un-mirrored body language"
+# 单人镜头且没有动作描述时
+solo_exclaim = "leans forward with wide intense eyes and explosive animated energy"
+solo_calm = "shifts posture subtly with relaxed natural body language"
+
+turn = "{{lead}} <Subject {{c}}> ({{speaker}}) {{gaze}}, {{body}}, opens their mouth with clear, expressive lip articulation, and says {{voice}}: <d>[{{lang}}] {{line}}</d> <Subject {{c}}> then closes their lips naturally."
+silent_others = "Meanwhile, {{subjects}} {{verb}} their lips closed without speaking any words."
+keep_one = "keeps"
+keep_many = "keep"
+shot = "[Shot 1] {{scene}}.{{anchor}} {{camera}}{{extra}} {{turns}}"
+
+[h3.ref2v.silent]
+untagged_with_scene = "{{subjects}}: {{scene}}"
+untagged_group_empty = "{{subjects}} interact naturally in the scene"
+untagged_single_empty = "<Subject 1> moves naturally in the scene"
+default_motion = " The characters shift posture naturally with asynchronous hand gestures, blinking, and lifelike facial expressions."
+who_group = "All characters stay"
+who_two = "Both characters stay"
+who_single = "The character stays"
+no_speech = " {{who}} silent throughout: no one speaks, and mouths move only for eating, breathing, or natural expressions, communicating through gestures, glances, and facial expressions."
+shot = "[Shot 1] {{scene}}. {{camera}}{{motion}}"
+
+# ---------------------------------------------------------------------------
+# Base（I2VA / T2VA）
+# ---------------------------------------------------------------------------
+
+[h3.base]
+ordinal_first = "first character"
+ordinal_other = "second character"
+turn = "The {{ordinal}} ({{speaker}}) opens their mouth clearly and says: <d>[{{lang}}] {{line}}</d>"
+standing_pattern = '\bstanding\b'
+standing_spoken = "conversing with relaxed posture"
+standing_silent = "standing with relaxed posture"
+default_action = "the subjects shift their posture naturally, turning their heads with relaxed hand gestures and blinking"
+default_core = "a realistic scene with gentle natural motion"
+
+i2v = '''
+For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.
+
+integrated_multimodal_description: [Shot 1] {{Medium}}, cinematic, starting from the exact composition and subjects shown in <Picture 1>{{base_clause}}, {{action}}. {{camera}}{{dialogue}}
+
+overall_soundscape: {{soundscape}}
+
+non_diegetic_music: N/A
+'''
+
+t2v = '''
+integrated_multimodal_description: [Shot 1] {{Medium}}, cinematic, {{core}}. {{camera}}{{dialogue}}
+
+overall_soundscape: {{soundscape}}
+
+non_diegetic_music: N/A
+'''

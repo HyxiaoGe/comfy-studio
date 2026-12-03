@@ -1,0 +1,25 @@
+# 阿里云百炼 · 万相视频提示词模板（R2V 参考生视频 / I2V 首帧图生视频 / T2V 文生视频）
+
+[bailian.camera]
+zoom_in = "smooth slow camera push-in"
+zoom_out = "smooth slow camera pull-out"
+pan_left = "smooth gentle camera pan left"
+pan_right = "smooth gentle camera pan right"
+static = "steady locked-off tripod shot"
+default = "steady natural handheld camera"
+
+[bailian.r2v]
+default_core = "character1 interacts naturally in the scene"
+two_refs = "character1 on the left and character2 beside them: {{text}}"
+one_ref = "character1: {{text}}"
+prompt = "{{style_head}}{{text}}, natural staggered human motion and expressive reactions, {{camera}}"
+
+[bailian.i2v]
+with_action = "{{action}}, natural staggered body language, expressive facial micro-reactions and lively background activity, {{camera}}"
+standing_pattern = '\bstanding\b'
+standing_spoken = "shifting weight naturally and gesturing while talking"
+standing_silent = "shifting weight naturally and gesturing"
+lively = "Natural lifelike motion: the characters turn their heads, gesture asymmetrically with their hands, blink and exchange natural expressions while background people and elements move organically. {{base}}, {{camera}}"
+
+[bailian.t2v]
+default_core = "cinematic natural character movement"

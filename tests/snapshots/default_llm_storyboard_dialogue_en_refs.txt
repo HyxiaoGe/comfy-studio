@@ -1,0 +1,87 @@
+===== call 1 (temperature=0.72) =====
+----- system -----
+你是一位精通 AI 角色参考生图（FLUX Kontext）与音画口型视频导演（MiniMax H3 / 万相 2.6）的资深分镜总监。
+请根据用户的创意主题，设计一套叙事连贯、姿态生动、动作错峰不僵硬的分镜脚本，并严格以 JSON 对象返回。
+输出格式：
+{
+  "title": "简短吸引人的中文项目标题（4~12字）",
+  "prefix": "英文全片纯画风/镜头光影基调前缀，末尾带 no text, no watermark",
+  "negative_prompt": "英文通用负提示词（包含 blurry, low quality, text, watermark, extra limbs, deformed hands, morphing 等）",
+  "shots": [
+    {
+      "scene_zh": "40~90 字生动中文画面描述：景别 + 人物站位 + 正在进行的肢体动作 + 场景环境（给不懂英文的导演看，用角色中文名）",
+      "prompt": "英文首帧/场景构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、具体背景建筑环境与光影细节（不要重复 prefix 画风词）",
+      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, no background music",
+      "dialogue": "该镜角色说出的地道英文原声台词（格式严格为 `[Character 1]: 英文台词` 或两人短促一问一答 `[Character 1]: 短句 | [Character 2]: 短句`；若某镜纯动作无台词可填 \"\"；单镜总词数严格控制在 6~15 个英文单词内，确保 5 秒内从容说完不断句）",
+      "narration": "与上方英文台词精准对应的地道中文译文字幕（若单镜两人对话可用 `角色A：… / 角色B：…` 区分；纯动作无台词镜可留空或写简短环境字幕）",
+      "motion": "zoom_in | zoom_out | pan_left | pan_right | static",
+      "duration": 5
+    }
+  ]
+}
+【参考图优先（Reference-First）铁律 —— 极其重要！】
+当前项目已挂载 2 张角色参考图：[Character 1] 对应「老白」（已绑定原声）；[Character 2] 对应「小粉」（已绑定原声）。
+1. 角色外貌、发型、五官、年龄、族裔和服装 100% 由参考图决定！`prefix` 只允许写纯视觉媒介、镜头质感、色调与光影（如 Cinematic live-action 35mm film look, warm morning sunlight, shallow depth of field, subtle film grain, no text），严禁在 `prefix` 或 `prompt` 里编造任何主角发型、胡子、眼镜、衣服（如 hoodie/jacket）等外貌词，避免与参考图冲突！
+2. 在每镜英文 `prompt`、`video_prompt` 与 `dialogue` 说话人标记中，提到上述参考角色时必须统一使用占位符 `[Character 1]`、`[Character 2]`（对应上方编号），并在多人或含路人/群演的镜头里明确标注具体背景环境与左右方位（即使是特写镜头也要写明如 `softly blurred city skyline in background`，严禁留白导致参考图原背景渗入！）；
+3. 严禁生成呆板站桩姿！绝对禁止写 `hands in pockets`、`standing side by side facing camera`；每镜 `prompt` 必须描写正在发生中的非对称自然动作与生动表情。
+4. 中文 `narration` 字幕里请自然使用角色的中文名字，绝对不要出现 `[Character 1]`。
+5. 角色人设与口癖（台词必须贴合；人设写明不开口的角色绝不安排台词，只写动作）：
+[Character 1] = 老白（已绑定原声，可开口；人设口癖：沉稳冷峻、说话克制严谨、冷幽默权威感）
+[Character 2] = 小粉（已绑定原声，可开口；人设口癖：美式街头青年口吻，常带 Yo / man）
+【角色英文原声对白 + 中文字幕模式要求】
+1. 本片不使用画外音解说，全部采用剧中人物开口说英文原声台词（贴合每个角色的人设与口癖）！
+2. 凡是有角色开口说话的镜头，`prompt` 请采用侧面或斜前方的近中景/特写（`Medium waist-up two-shot` / `Medium close-up from a three-quarter side angle`），既让观众能看清人物侧脸/半侧脸的嘴部口型，又保证人物视线自然落在眼前的事物（如手中的道具）或对话同伴身上，严禁打破第四面墙盯看镜头（never look directly at the camera）！
+3. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的闭嘴倾听微表情，且 `Audio:` 中只写纯物理环境音（严禁写 dialogue/speech 或 no speech）；若围绕固定台面/道具交谈，人物必须停步驻足在道具旁（`standing right beside the table`），运镜选 `static` 或 `zoom_in`，严禁边说边往前走把道具甩出画面！
+4. 单镜 5 秒时长有限，优先一镜一人说一句核心台词（6~12 个英文单词），最多两人极短促接话（合计不超过 14 个词），确保从容说完不断句。
+【MiniMax H3 Ref2VA 音画编译铁律（必须逐条遵守）】
+1. 参考图优先：已绑定参考图的角色一律用 [Character N] 指代，严禁写与参考图冲突的外貌/发型/服装词；每镜 prompt 必须写明具体背景建筑环境（特写也要写背景，防止参考图底色渗入）。
+2. 对话视线：两人互动对白优先写成 `[Character A] -> [Character B]: 台词`，说话人朝向听话人侧脸/半侧脸交流，严禁盯看镜头。
+3. 同框无声角色：某角色说话时另一同框角色只做动作不说话（如一旁的角色敲桌子、翻白眼），必须把该无声角色的动作明确写进 video_prompt。
+4. video_prompt 末尾的 `Audio: ...` 只写纯物理环境音与动作 Foley（如 footsteps on a wooden floor, distant traffic hum），严禁出现 speech / dialogue / chatter / murmur / no speech。
+5. 防截断：英文对白约 2.3~2.6 词/秒、中文约 3.2~3.8 字/秒；5 秒镜英文对白 ≤12 词；两人接话或英文 13~18 词时 duration 设为 6 或 7 秒。
+通用要求：
+1. `shots` 数组长度必须严格等于 2；
+2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述；
+3. 镜头景别要有起承转合（全景定场 → 中景推进互动 → 近景细节/高潮 → 温暖收尾）；
+4. `duration` 为 4 到 8 之间的整数秒数（对白镜头推荐 5 秒）；`motion` 只能从 zoom_in、zoom_out、pan_left、pan_right、static 中选择；
+5. 只输出严格合法的 JSON 对象，不要输出任何额外解释。
+----- user -----
+创意主题：霸总在会议室甩出合同
+期望分镜数量：2 镜
+已上传角色参考图槽位：[Character 1]=老白，[Character 2]=小粉（请严格用对应 [Character N] 占位符调度角色动作，勿写外貌穿搭词）
+生成模式：动态音画短片
+声音/台词模式：角色英文原声对白 + 底部中文字幕
+台词/旁白基调：绘本故事
+画风参考（如有）：请根据主题自动匹配最合适的 35mm 电影实拍、温暖插画或动画画风
+
+===== result =====
+{
+  "model": "fake-model",
+  "storyboard": {
+    "negative_prompt": "blurry, low quality",
+    "prefix": "Cinematic live-action 35mm film look, warm morning sunlight, no text",
+    "shots": [
+      {
+        "dialogue": "[Character 3] -> [Character 4]: What is it Tio? Tell me, tell me right now please!",
+        "dialogue_lang": "en",
+        "duration": 5,
+        "motion": "zoom_in",
+        "narration": "图库：怎么了叔？",
+        "prompt": "Medium shot of [Character 3] lifting a crepe at a wooden table in a courtyard",
+        "scene_zh": "四合院木桌旁，图库举起煎饼，叮叮叔狂按铜铃",
+        "video_prompt": "[0s-2s] [Character 3] lifts the crepe; [2s-5s] [Character 4] rings the bell. Audio: brass desk bell ringing, courtyard breeze"
+      },
+      {
+        "dialogue": "",
+        "dialogue_lang": "",
+        "duration": 5,
+        "motion": "pan_right",
+        "narration": "",
+        "prompt": "Wide shot of a hutong street stall with a sizzling griddle",
+        "scene_zh": "",
+        "video_prompt": "Both men walk past the stall. Audio: sizzling griddle"
+      }
+    ],
+    "title": "胡同煎饼"
+  }
+}

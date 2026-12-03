@@ -1,0 +1,266 @@
+# 大模型（DeepSeek / OpenAI 兼容）提示词：分镜生成、增量编译、旁白、配乐。
+# {{ex.xxx}} 引用 [examples] 里的示例词。示例只用来给模型举例，规则包可以换成自己剧集的例子。
+
+[examples]
+silent_partner = "（如一旁的角色敲桌子、翻白眼）"
+audio_foley = "footsteps on a wooden floor, distant traffic hum"
+persona_voice = "（贴合每个角色的人设与口癖）"
+gaze_target = "（如手中的道具）"
+fixed_prop_rule = "若围绕固定台面/道具交谈，人物必须停步驻足在道具旁（`standing right beside the table`），运镜选 `static` 或 `zoom_in`，严禁边说边往前走把道具甩出画面！"
+background = "softly blurred city skyline in background"
+extras = "路人/群演"
+subtitle_two_speakers = "角色A：… / 角色B：…"
+
+# ---------------------------------------------------------------------------
+# H3 音画编译铁律：分镜生成与增量编译共用。序号自动编排，规则包可插入新条目。
+# ---------------------------------------------------------------------------
+
+[llm]
+iron_rules_title = "【MiniMax H3 Ref2VA 音画编译铁律（必须逐条遵守）】"
+
+[[llm.iron_rules]]
+id = "reference_first"
+text = "参考图优先：已绑定参考图的角色一律用 [Character N] 指代，严禁写与参考图冲突的外貌/发型/服装词；每镜 prompt 必须写明具体背景建筑环境（特写也要写背景，防止参考图底色渗入）。"
+
+[[llm.iron_rules]]
+id = "dialogue_gaze"
+text = "对话视线：两人互动对白优先写成 `[Character A] -> [Character B]: 台词`，说话人朝向听话人侧脸/半侧脸交流，严禁盯看镜头。"
+
+[[llm.iron_rules]]
+id = "silent_partner"
+text = "同框无声角色：某角色说话时另一同框角色只做动作不说话{{ex.silent_partner}}，必须把该无声角色的动作明确写进 video_prompt。"
+
+[[llm.iron_rules]]
+id = "audio_clause"
+text = "video_prompt 末尾的 `Audio: ...` 只写纯物理环境音与动作 Foley（如 {{ex.audio_foley}}），严禁出现 speech / dialogue / chatter / murmur / no speech。"
+
+[[llm.iron_rules]]
+id = "anti_truncation"
+text = "防截断：英文对白约 2.3~2.6 词/秒、中文约 3.2~3.8 字/秒；5 秒镜英文对白 ≤12 词；两人接话或英文 13~18 词时 duration 设为 6 或 7 秒。"
+
+# ---------------------------------------------------------------------------
+# 角色槽位描述
+# ---------------------------------------------------------------------------
+
+[llm.slots]
+line = "{{tag}} = {{name}}（{{extra}}）"
+has_voice = "已绑定原声，可开口"
+no_voice = "未绑定原声，尽量不安排台词"
+persona = "人设口癖：{{persona}}"
+extra_sep = "；"
+
+# ---------------------------------------------------------------------------
+# 一句话创意 → 整集分镜
+# ---------------------------------------------------------------------------
+
+[llm.storyboard]
+system = '''
+你是一位精通 AI 角色参考生图（FLUX Kontext）与音画口型视频导演（MiniMax H3 / 万相 2.6）的资深分镜总监。
+请根据用户的创意主题，设计一套叙事连贯、姿态生动、动作错峰不僵硬的分镜脚本，并严格以 JSON 对象返回。
+输出格式：
+{
+  "title": "简短吸引人的中文项目标题（4~12字）",
+  "prefix": "英文全片纯画风/镜头光影基调前缀，末尾带 no text, no watermark",
+  "negative_prompt": "英文通用负提示词（包含 blurry, low quality, text, watermark, extra limbs, deformed hands, morphing 等）",
+  "shots": [
+    {
+      "scene_zh": "40~90 字生动中文画面描述：景别 + 人物站位 + 正在进行的肢体动作 + 场景环境（给不懂英文的导演看，用角色中文名）",
+      "prompt": "英文首帧/场景构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、具体背景建筑环境与光影细节（不要重复 prefix 画风词）",
+      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, {{audio_suffix}}",
+{{field_spec}}
+      "motion": "zoom_in | zoom_out | pan_left | pan_right | static",
+      "duration": {{per_shot}}
+    }
+  ]
+}
+{{ref_rules}}
+{{dialogue_rules}}
+{{iron_rules}}
+通用要求：
+1. `shots` 数组长度必须严格等于 {{count}}；
+2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述；
+3. 镜头景别要有起承转合（全景定场 → 中景推进互动 → 近景细节/高潮 → 温暖收尾）；
+4. `duration` 为 4 到 8 之间的整数秒数（对白镜头推荐 5 秒）；`motion` 只能从 zoom_in、zoom_out、pan_left、pan_right、static 中选择；
+5. 只输出严格合法的 JSON 对象，不要输出任何额外解释。
+'''
+
+# 末尾空行保留：user 消息以换行结尾
+user = '''
+创意主题：{{idea}}
+{{scope_line}}
+{{ref_line}}
+生成模式：{{mode_label}}
+声音/台词模式：{{dialogue_mode_label}}
+台词/旁白基调：{{narration_style}}
+画风参考（如有）：{{style_hint}}
+
+'''
+
+scope_target = "目标成片总时长：约 {{target}} 秒（请编排 {{count}} 个分镜，使每镜约 {{per_shot}} 秒、所有镜头总时长接近 {{target}} 秒）"
+scope_count = "期望分镜数量：{{count}} 镜"
+ref_line = "已上传角色参考图槽位：{{slots}}（请严格用对应 [Character N] 占位符调度角色动作，勿写外貌穿搭词）"
+ref_line_item = "{{tag}}={{name}}"
+ref_line_sep = "，"
+mode_video = "动态音画短片"
+mode_storyboard = "角色锁脸生图 + 动态视频"
+default_narration_style = "绘本故事"
+default_style_hint = "请根据主题自动匹配最合适的 35mm 电影实拍、温暖插画或动画画风"
+audio_suffix_dialogue = "no background music"
+audio_suffix_narration = "no speech, no music"
+negative_with_refs = "blurry, low quality, text, watermark, signature, extra limbs, deformed hands, bad anatomy, morphing"
+negative_plain = "photorealistic, 3d render, blurry, low quality, distorted anatomy, text, watermark"
+
+[llm.storyboard.dialogue_mode_labels]
+narration = "画外音旁白解说"
+dialogue_en = "角色英文原声对白 + 底部中文字幕"
+dialogue_zh = "角色中文原声对白 + 底部中文字幕"
+
+[llm.storyboard.narration_len]
+target = "每镜约 {{chars}} 个汉字左右，贴合约 {{per_shot}} 秒阅读节奏"
+video = "12~28个汉字，贴合5秒视频节奏"
+storyboard = "10~26个汉字，贴合3~5秒阅读节奏"
+
+[llm.storyboard.field_spec]
+narration = '''
+      "dialogue": "",
+      "narration": "对应的中文口语化旁白解说词（{{narration_len}}，不要出现第几镜或括号舞台提示）",
+'''
+dialogue_en = '''
+      "dialogue": "该镜角色说出的地道英文原声台词（格式严格为 `[Character 1]: 英文台词` 或两人短促一问一答 `[Character 1]: 短句 | [Character 2]: 短句`；若某镜纯动作无台词可填 \"\"；单镜总词数严格控制在 6~15 个英文单词内，确保 5 秒内从容说完不断句）",
+      "narration": "与上方英文台词精准对应的地道中文译文字幕（若单镜两人对话可用 `{{ex.subtitle_two_speakers}}` 区分；纯动作无台词镜可留空或写简短环境字幕）",
+'''
+dialogue_zh = '''
+      "dialogue": "该镜角色开口说出的自然中文口语台词（格式严格为 `[Character 1]: 中文台词` 或 `[Character 2]: 中文台词`；单镜控制在 8~20 个汉字以内，贴合 5 秒说话语速；纯动作镜可填 \"\"）",
+      "narration": "烧录在画面底部的对应中文字幕文案（与台词内容一致，不含 [Character N] 占位符）",
+'''
+
+[llm.storyboard.dialogue_rules]
+narration = ""
+dialogue_en = '''
+【角色英文原声对白 + 中文字幕模式要求】
+1. 本片不使用画外音解说，全部采用剧中人物开口说英文原声台词{{ex.persona_voice}}！
+2. 凡是有角色开口说话的镜头，`prompt` 请采用侧面或斜前方的近中景/特写（`Medium waist-up two-shot` / `Medium close-up from a three-quarter side angle`），既让观众能看清人物侧脸/半侧脸的嘴部口型，又保证人物视线自然落在眼前的事物{{ex.gaze_target}}或对话同伴身上，严禁打破第四面墙盯看镜头（never look directly at the camera）！
+3. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的闭嘴倾听微表情，且 `Audio:` 中只写纯物理环境音（严禁写 dialogue/speech 或 no speech）；{{ex.fixed_prop_rule}}
+4. 单镜 5 秒时长有限，优先一镜一人说一句核心台词（6~12 个英文单词），最多两人极短促接话（合计不超过 14 个词），确保从容说完不断句。
+'''
+dialogue_zh = '''
+【角色中文原声对白模式要求】
+1. 本片采用角色亲自开口说中文对白，台词要符合角色性格与烟火气口语，优先一镜一人说 8~18 字以内；
+2. 凡是有台词的镜头，`prompt` 请采用侧面或斜前方的 `Medium waist-up shot` 或 `Medium close-up` 构图以便看清侧脸口型，人物视线自然看向前方事物或同伴（严禁盯看镜头）；`Audio:` 中只写纯物理环境音效。
+'''
+
+[llm.storyboard.ref_rules]
+with_refs = '''
+【参考图优先（Reference-First）铁律 —— 极其重要！】
+当前项目已挂载 {{ref_count}} 张角色参考图：{{slot_desc}}。
+1. 角色外貌、发型、五官、年龄、族裔和服装 100% 由参考图决定！`prefix` 只允许写纯视觉媒介、镜头质感、色调与光影（如 Cinematic live-action 35mm film look, warm morning sunlight, shallow depth of field, subtle film grain, no text），严禁在 `prefix` 或 `prompt` 里编造任何主角发型、胡子、眼镜、衣服（如 hoodie/jacket）等外貌词，避免与参考图冲突！
+2. 在每镜英文 `prompt`、`video_prompt` 与 `dialogue` 说话人标记中，提到上述参考角色时必须统一使用占位符 `[Character 1]`、`[Character 2]`（对应上方编号），并在多人或含{{ex.extras}}的镜头里明确标注具体背景环境与左右方位（即使是特写镜头也要写明如 `{{ex.background}}`，严禁留白导致参考图原背景渗入！）；
+3. 严禁生成呆板站桩姿！绝对禁止写 `hands in pockets`、`standing side by side facing camera`；每镜 `prompt` 必须描写正在发生中的非对称自然动作与生动表情。
+4. 中文 `narration` 字幕里请自然使用角色的中文名字，绝对不要出现 `[Character 1]`。
+5. 角色人设与口癖（台词必须贴合；人设写明不开口的角色绝不安排台词，只写动作）：
+{{slot_details}}
+'''
+slot_desc_item = "{{tag}} 对应「{{name}}」{{voice}}"
+slot_desc_voice = "（已绑定原声）"
+slot_desc_sep = "；"
+without_refs = '''
+【人物动作与一致性要求】
+1. `prefix` 锁死全片统一画风、色调与核心主角外观设定，末尾带 no text；
+2. 严禁生成呆板罚站构图！避免写 `hands in pockets` 或呆看镜头；每镜 `prompt` 都要处于生动的动作进行态（mid-action pose）与自然眼神交互；
+3. 如果下方画风参考中包含与当前创意无关的旧动物/旧角色，必须彻底忽略旧角色，只保留绘画媒介与色调质感。
+'''
+
+# ---------------------------------------------------------------------------
+# 增量编译器：中文画面 + 对白 → 英文 prompt / video_prompt
+# ---------------------------------------------------------------------------
+
+[llm.compile]
+system = '''
+你是 MiniMax H3 Ref2VA 音画提示词编译器。导演只会写中文画面（scene_zh）与对白，你负责把它们精准编译成底层英文 prompt（首帧构图）与 video_prompt（分时段动作 + Audio 物理音效）。
+{{iron_rules}}
+{{dialogue_rule}}
+其他要求：
+- prompt：景别 + [Character N] 站位 + 进行中的非对称动作与表情 + 具体背景环境与光影，不重复全片画风前缀；
+- video_prompt：形如 `[0s-2s] ...; [2s-5s] ...` 的分时段动作，说话人张嘴交流、听者闭嘴倾听微表情，同框无声角色写明其动作，末尾 `Audio: ...` 只写物理环境音；
+- dialogue：格式 `[Character A] -> [Character B]: text`，多轮用 ` | ` 分隔，无台词输出空字符串；
+- recommended_duration：按铁律 {{anti_truncation_no}} 估算的整数秒（3~10）。
+只输出 JSON：{"shots":[{"uid":"...","prompt":"...","video_prompt":"...","dialogue":"...","recommended_duration":5}]}
+'''
+user = '''
+全片画风前缀（仅供参考，不要重复写进 prompt）：{{prefix}}
+角色槽位：
+{{slots}}
+
+需要编译的镜头（共 {{count}} 镜，old_* 为旧英文提示词仅供参考）：
+{{briefs}}
+'''
+no_prefix = "无"
+no_slots = "无（不要使用 [Character N]）"
+
+[llm.compile.dialogue_rules]
+dialogue_en = "台词模式：英文原声对白。dialogue 输出地道英文（若导演写的是中文台词，请翻译成贴合人设口癖的英文，保留说话人/听话人标记）。"
+dialogue_zh = "台词模式：中文原声对白。dialogue 输出自然中文口语（保留说话人/听话人标记）。"
+narration = "台词模式：画外旁白，dialogue 一律输出空字符串。"
+
+# 旧项目：从英文提示词反向提取中文画面
+[llm.extract_zh]
+system = '你是影视分镜翻译。请把每镜的英文画面描述（old_prompt / old_video_prompt）改写为 40~90 字的生动中文画面描述 scene_zh，包含景别、人物站位、正在进行的肢体动作和场景环境；[Character N] 请换成对应角色中文名。只输出 JSON：{"shots":[{"uid":"...","scene_zh":"..."}]}'
+user = '''
+角色槽位：
+{{slots}}
+
+镜头：{{briefs}}
+'''
+no_slots = "无"
+
+# ---------------------------------------------------------------------------
+# 旁白解说词
+# ---------------------------------------------------------------------------
+
+[llm.narration]
+system = '''
+你是一位擅长短视频与绘本叙事的中文分镜编剧。请根据提供的故事主题、公共画风与逐镜画面描述，为每一镜撰写一句自然、口语化、有画面感的中文旁白解说词。
+要求：
+1. 严格按顺序输出与输入分镜数量完全一致的数组；
+2. 每镜解说词贴合对应秒数节奏（3~5 秒大约 10~24 个汉字），避免长难句；
+3. 全片连贯有起承转合，不要在解说词正文里写“第一镜”“旁白：”等编号或舞台指示；
+4. 只输出严格 JSON 对象，格式为：{"narrations": ["第1镜解说", "第2镜解说", ...]}。
+'''
+user = '''
+项目名称：{{title}}
+旁白风格：{{style}}
+公共画风与主角设定：{{prefix}}
+
+分镜列表（共 {{count}} 镜）：
+{{shots}}
+'''
+shot_line = "第 {{n}} 镜（约 {{duration}} 秒）：{{prompt}}"
+empty_shot = "空镜头"
+default_title = "未命名故事"
+default_style = "绘本故事"
+no_prefix = "无"
+
+# ---------------------------------------------------------------------------
+# 配乐风格（ACE-Step）
+# ---------------------------------------------------------------------------
+
+[llm.bgm]
+system = '''
+你是一位影视与绘本配乐总监，负责为 ACE-Step 1.5 AI 音乐生成模型撰写英文风格描述（tags）和建议 BPM。
+严格返回 JSON 对象：
+{"tags": "英文风格标签与乐器情绪描述（包含 instrumental, no vocals，例如: Warm acoustic guitar, gentle felt piano, soft glockenspiel bells, cozy healing storybook instrumental, no vocals）", "bpm": 92}
+要求：
+1. tags 必须使用英文，描述乐器、情绪、质感与节奏，并明确适合做视频旁白背景音乐（instrumental, no vocals, gentle, warm 等）；
+2. bpm 为 65~135 之间的整数；
+3. 只输出合法 JSON 对象。
+'''
+# 末尾空行保留：user 消息以换行结尾
+user = '''
+视频标题：{{title}}
+画面画风：{{prefix}}
+旁白摘录：{{narrations}}
+
+'''
+default_title = "温馨短片"
+no_narrations = "无"
+narration_sep = "；"

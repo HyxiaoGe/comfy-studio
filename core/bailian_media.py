@@ -17,6 +17,7 @@ import mimetypes
 import os
 import urllib.error
 import urllib.request
+from core.prompt_lib import get_prompts
 
 DEFAULT_BASE = "https://dashscope.aliyuncs.com/api/v1/services"
 DEFAULT_IMAGE_MODEL = "qwen-image-3.0"  # 北京原价 ¥0.18/张、RPM 20（2.0-pro 为 ¥0.5/张、RPM 2）
@@ -26,42 +27,22 @@ PORTRAIT_SIZE = "1080*1440"
 
 # 定妆照画风预设（参考 photoreal-short-drama-generator 与国风短剧工作流的实测写法）：
 # 画风 lead 放在最前，角色「人物审美 + 服装造型」在中间，构图放最后（放前面会被长描述盖掉）。
-PORTRAIT_COMPOSITION = "画面为单人半身像，正面微侧，目视前方，纯色浅灰背景，人物居中，完整露出头部和肩膀，无文字"
-COMMON_NEGATIVE = "多人，两个人，文字，水印，logo，畸形手指，多余肢体，低清晰度，模糊，构图混乱，背景杂乱"
+_PORTRAIT = get_prompts().get("portrait")
+# {style_id: {label, lead, negative}}，顺序即前端下拉顺序（prompts/base/portrait.toml）
 STYLE_PRESETS = {
-    "bjd3d": {
-        "label": "3D 精模瓷肌（推荐）",
-        "lead": "高级3D精模角色形象，BJD瓷肌质感：皮肤干净无瑕，带柔和的面部高光，整体精修、梦幻、短剧化；"
-                "眼睛清亮、眼神有情绪，睫毛精细，鼻梁立体，唇部有柔和高光；柔和的轮廓光勾勒发丝和肩线；"
-                "不是写实照片，也不是纯动漫插画",
-        "negative": "照片，真人摄影，粗糙写实皮肤，可见毛孔，蜡像僵硬，塑料感，廉价网游CG，扁平动漫脸，" + COMMON_NEGATIVE,
-    },
-    "anim3d": {
-        "label": "3D 动画电影",
-        "lead": "3D动画电影的角色设定：风格化但比例协调的角色造型，五官略微夸大而好看，柔和的次表面散射皮肤着色，"
-                "柔和的全局光照与轮廓光，圆润干净的形体，温暖治愈的高品质动画电影质感，一眼看出是动画角色",
-        "negative": "照片，真人，写实摄影，皮肤毛孔，粗糙，简笔画，扁平矢量，粗黑描边，" + COMMON_NEGATIVE,
-    },
-    "photoreal": {
-        "label": "仿真人精修",
-        "lead": "高级生活方式仿真人角色形象：理想化但可信的东亚面孔，精修柔滑的皮肤带细微质感，干净的眼神光，空气感柔顺发丝；"
-                "大面积柔光，明亮高调，柔和的阴影过渡，暖中性、低饱和、低对比的干净色调",
-        "negative": "电影胶片颗粒，电影剧照，戏剧化光影，可见毛孔，粗糙写实，纪录片感，浅景深，" + COMMON_NEGATIVE,
-    },
+    k: {"label": v["label"], "lead": v["lead"], "negative": v["negative"] + _PORTRAIT["common_negative"]}
+    for k, v in _PORTRAIT["styles"].items()
 }
-DEFAULT_STYLE = "bjd3d"
+DEFAULT_STYLE = _PORTRAIT["default_style"]
 
 
 def build_portrait_prompt(appearance, style=DEFAULT_STYLE, edit=False):
     """返回 (prompt, negative)。edit=True 时是「保持同一张脸换造型」的指令。"""
+    ps = get_prompts()
     preset = STYLE_PRESETS.get(style) or STYLE_PRESETS[DEFAULT_STYLE]
     text = (appearance or "").strip().rstrip("。")
-    if edit:
-        # 一次只改一处效果最稳：除了指定修改，其余全部保持
-        body = f"以这张图为基础，保持角色的脸型、五官、肤色、年龄和画风完全不变，只修改：{text}"
-    else:
-        body = text
-    return f"{preset['lead']}。{body}。{PORTRAIT_COMPOSITION}", preset["negative"]
+    body = ps.t("portrait.edit_body", text=text) if edit else text
+    return ps.t("portrait.prompt", lead=preset["lead"], body=body, composition=_PORTRAIT["composition"]), preset["negative"]
 
 
 def get_bailian_config(env=None):

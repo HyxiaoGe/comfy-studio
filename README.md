@@ -37,10 +37,13 @@ python3 -m venv .venv            # 本机没有 3.11+ 可用 uv venv --python 3.
 
 ### 测试
 ```bash
-.venv/bin/python -m unittest tests.test_prompt_snapshots   # 提示词快照（纯函数，秒级）
+.venv/bin/python -m unittest tests.test_prompt_lib tests.test_prompt_snapshots   # 提示词库与快照（秒级）
 .venv/bin/python -m tests.smoke_v2                         # 后端冒烟（启动隔离服务，约 15 秒）
 ```
 提示词输出有意变更时，用 `UPDATE_SNAPSHOTS=1` 重新生成快照，并在提交前检查 `tests/snapshots/` 的 diff。
+
+### 提示词
+所有提示词模板与改写规则在 `prompts/` 目录（TOML），按「基础层 + 项目启用的规则包」合并，写法见 [prompts/README.md](prompts/README.md)。
 
 ### 2. 命令行批量生图
 ```bash

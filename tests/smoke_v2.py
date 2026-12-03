@@ -477,7 +477,7 @@ class P3PromptCompiler(unittest.TestCase):
 
     def test_03_compile_shots_with_fake_llm(self):
         code, p = http("POST", "/api/projects", body={
-            "title": "编译测试", "dialogue_mode": "dialogue_en",
+            "title": "编译测试", "dialogue_mode": "dialogue_en", "rule_packs": ["hutong_jianbing"],
             "ref_images": [{"name": "老白", "filename": "a.png"}, {"name": "小粉", "filename": "b.png"},
                            {"name": "图库", "filename": "c.png"}, {"name": "叮叮叔", "filename": "d.png"}],
             "shots": [{"uid": "shot_1", "sceneZh": "四合院木桌旁，图库举起煎饼，叮叮叔狂按铜铃", "promptDirty": True,
@@ -499,6 +499,23 @@ class P3PromptCompiler(unittest.TestCase):
         self.assertFalse(s["promptDirty"])
         self.assertEqual(s["duration"], 6)
         self.assertIn("jianbing", s["prompt"])
+        self.assertEqual(got["project"]["rule_packs"], ["hutong_jianbing"])
+        # 前端自动保存不带 rule_packs 时保留原值
+        code, kept = http("POST", "/api/projects", body={"id": pid, "title": "编译测试"})
+        self.assertEqual(kept["project"]["rule_packs"], ["hutong_jianbing"])
+        # 不启用规则包的项目：煎饼摊专用规则不生效
+        code, p2 = http("POST", "/api/projects", body={"title": "普通项目", "ref_images": p["project"]["ref_images"],
+                                                       "shots": [{**shot, "uid": "shot_2"}]})
+        self.assertEqual(p2["project"]["rule_packs"], [])
+        code, res2 = http("POST", "/api/llm/compile-shots", body={
+            "project_id": p2["project"]["id"], "shots": [{**shot, "uid": "shot_2", "scene_zh": shot["sceneZh"]}],
+        })
+        self.assertEqual(code, 200, res2)
+        self.assertIn("crepe", res2["shots"][0]["prompt"].lower())
+        code, bad = http("POST", "/api/projects", body={"title": "x", "rule_packs": ["no_such_pack"]})
+        self.assertEqual(code, 400)
+        code, packs = http("GET", "/api/prompt-packs")
+        self.assertIn("hutong_jianbing", [x["id"] for x in packs["packs"]])
 
     def test_04_generate_video_auto_compile_hook(self):
         code, p = http("POST", "/api/projects", body={
@@ -530,6 +547,7 @@ class _FakeCtx:
     def __init__(self, n_shots=6, gpu=None):
         self.proj = {
             "id": "p1", "title": "胡同煎饼奇遇", "mode": "video", "dialogue_mode": "dialogue_en",
+            "rule_packs": ["hutong_jianbing"],
             "width": 1344, "height": 768, "prefix": "", "ref_images": [{"name": "老白", "filename": "a.png"}],
             "shots": [{"uid": f"shot_{i + 1}", "sceneZh": f"第{i + 1}镜", "prompt": "p", "duration": 5,
                        "dialogue": "[Character 1]: Hello there"} for i in range(n_shots)],
@@ -575,10 +593,10 @@ class _FakeCtx:
         from core.gpu_manager import GpuManager
         return GpuManager(env={}).estimate(n, target, need_wake)
 
-    def generate_storyboard(self, *a):  # noqa: ARG002
+    def generate_storyboard(self, *a, **kw):  # noqa: ARG002
         return {"shots": []}
 
-    def compile_shots(self, prefix, refs, shots, dm):  # noqa: ARG002
+    def compile_shots(self, prefix, refs, shots, dm, rule_packs=()):  # noqa: ARG002
         self.compiles += 1
         from tests.fake_agent_llm import compile_llm
         fake = compile_llm([{"role": "system", "content": ""},

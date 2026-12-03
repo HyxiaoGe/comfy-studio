@@ -13,8 +13,8 @@ ctx 需要提供的方法（鸭子类型）：
     render_shots(pid, shot_indices0, target, need_wake) -> {"job_id", "shot_uids"}
     compose(pid, burn_subtitles, transition_type, bgm_filename) -> {"compose_id"}
     gpu_status() / gpu_control(action) / gpu_estimate(n, target, need_wake) -> (min, rmb)
-    generate_storyboard(idea, shot_count, dialogue_mode, visual_style, ref_images, mode) -> storyboard
-    compile_shots(prefix, ref_images, shots, dialogue_mode) -> {"shots": [...]} （不可用时抛异常）
+    generate_storyboard(idea, shot_count, dialogue_mode, visual_style, ref_images, mode, rule_packs=()) -> storyboard
+    compile_shots(prefix, ref_images, shots, dialogue_mode, rule_packs=()) -> {"shots": [...]} （不可用时抛异常）
     add_message(pid, role, content, meta) / list_messages(pid) / update_message_meta(msg_id, meta)
 """
 
@@ -27,6 +27,7 @@ import urllib.request
 import uuid
 
 from core.llm_client import _chat_endpoint, get_llm_config
+from core.prompt_lib import get_prompts
 from core.prompt_rules import enforce_h3_rules, recommend_duration
 
 DIRECT_RE = re.compile(r"直接(?:开拍|跑|生成|出片|渲染|重拍)|开\s*4090\s*(?:跑|出|生成|拍)")
@@ -208,53 +209,53 @@ class DirectorAgent:
         actors = self.ctx.list_actors() or []
         sfx = self.ctx.list_sfx() or []
         refs = proj.get("ref_images") or []
-        gpu_line = (
-            "云端 RTX 4090 在线（1344×768）" if gs.get("activeTarget") == "autodl" and gs.get("powerState") == "online"
-            else "云端 4090 唤醒中" if gs.get("powerState") == "booting"
-            else f"本地 RTX 3060 在线，云端 4090 {'在线（未切流）' if gs.get('powerState') == 'online' else '关机'}"
-        )
+        ps = get_prompts()
+        g = ps.get("agent.gpu")
+        ln = ps.get("agent.lines")
+        if gs.get("activeTarget") == "autodl" and gs.get("powerState") == "online":
+            gpu_line = g["cloud_online"]
+        elif gs.get("powerState") == "booting":
+            gpu_line = g["cloud_booting"]
+        else:
+            gpu_line = ps.t("agent.gpu.local",
+                            cloud=g["cloud_idle_online"] if gs.get("powerState") == "online" else g["cloud_off"])
         actor_lines = [
-            f"- {a.get('id')}：{a.get('name')}（{'有原声' if a.get('hasVoice') else '无原声'}）{a.get('persona') or ''}"
+            ps.t("agent.lines.actor", id=a.get("id"), name=a.get("name"),
+                 voice=ln["actor_voice"] if a.get("hasVoice") else ln["actor_no_voice"], persona=a.get("persona") or "")
             for a in actors
-        ] or ["- （演员库为空）"]
-        sfx_lines = [f"- {s.get('id')}：{s.get('name')}（{s.get('duration', 0):.2f}s）" for s in sfx] or ["- （音效库为空）"]
+        ] or [ln["no_actors"]]
+        sfx_lines = [
+            ps.t("agent.lines.sfx", id=s.get("id"), name=s.get("name"), duration=f"{s.get('duration', 0):.2f}")
+            for s in sfx
+        ] or [ln["no_sfx"]]
         ref_lines = [
-            f"- [Character {i + 1}] = {r.get('name')}{'（有原声）' if r.get('audioFilename') else ''}"
-            f"{'，人设：' + r['persona'] if r.get('persona') else ''}"
+            ps.t("agent.lines.ref", n=i + 1, name=r.get("name"),
+                 voice=ln["ref_voice"] if r.get("audioFilename") else "",
+                 persona=ps.t("agent.lines.ref_persona", persona=r["persona"]) if r.get("persona") else "")
             for i, r in enumerate(refs)
-        ] or ["- （未挂载角色）"]
+        ] or [ln["no_refs"]]
         shot_lines = []
         for i, s in enumerate(proj.get("shots") or []):
-            shot_lines.append(
-                f"{_shot_no(i + 1)} uid={s.get('uid')} {s.get('duration') or 5}s 运镜={s.get('motion') or ''} "
-                f"视频={s.get('videoStatus') or ('ready' if s.get('videoFilename') else 'idle')}"
-                f"{'(' + str(s.get('videoDuration')) + 's)' if s.get('videoDuration') else ''}"
-                f"{' 已混音:' + s['sfxMix'].get('sfxName', '') if isinstance(s.get('sfxMix'), dict) else ''}\n"
-                f"   画面：{(s.get('sceneZh') or '').strip() or '（无中文画面）' + (s.get('prompt') or '')[:80]}\n"
-                f"   对白：{(s.get('dialogue') or '').strip() or '无'}\n"
-                f"   字幕：{(s.get('narration') or '').strip() or '无'}"
-            )
-        focus = ""
-        if focus_shot_index:
-            focus = f"\n当前聚焦镜头：{_shot_no(focus_shot_index)}（用户在该镜卡片底部提出的意见，默认只改这一镜）"
-        return (
-            "你是 Comfy Studio 的内置「导演助手 Agent」。用户是只看中文、做选择题的导演；"
-            "你负责把他的中文审片意见转成工具调用，完成改戏、选角、叠音效、渲染、合成与算力控制。\n"
-            "工作规则：\n"
-            "1. 镜号一律从 1 开始（#01 = 1）。改戏请调用 revise_shots，只需给中文 scene_zh / dialogue / 秒数等，"
-            "英文提示词由工具自动按 H3 铁律编译；台词加长时把 duration 调到 6 或 7 秒。\n"
-            "2. 对白格式 `[Character A] -> [Character B]: text`；人设写明不开口的角色绝不安排台词，只写动作。\n"
-            "3. 渲染调用 render_shots。若工具返回 pending_confirmation，告诉用户点确认卡上的「确认开拍」，不要重复调用。\n"
-            "4. 用户没要求渲染时不要主动调用 render_shots；只改剧本就停在改剧本。\n"
-            "5. 回复用简洁中文，说明改了哪几镜、改成什么，不要输出英文提示词全文。\n\n"
-            f"【当前项目】id={proj.get('id')} 标题={proj.get('title')} 画幅={proj.get('width')}x{proj.get('height')} "
-            f"模式={proj.get('mode')} 对白模式={proj.get('dialogue_mode')}\n"
-            f"【算力】{gpu_line}\n"
-            f"【已挂载角色】\n" + "\n".join(ref_lines) + "\n"
-            f"【演员库】\n" + "\n".join(actor_lines) + "\n"
-            f"【音效库】\n" + "\n".join(sfx_lines) + "\n"
-            f"【分镜（共 {len(proj.get('shots') or [])} 镜）】\n" + ("\n".join(shot_lines) or "（暂无镜头）")
-            + focus
+            shot_lines.append(ps.t(
+                "agent.lines.shot",
+                shot_no=_shot_no(i + 1), uid=s.get("uid"), duration=s.get("duration") or 5,
+                motion=s.get("motion") or "",
+                status=s.get("videoStatus") or ("ready" if s.get("videoFilename") else "idle"),
+                video_duration=ps.t("agent.lines.shot_video_duration", sec=s.get("videoDuration"))
+                if s.get("videoDuration") else "",
+                sfx=ps.t("agent.lines.shot_sfx", name=s["sfxMix"].get("sfxName", ""))
+                if isinstance(s.get("sfxMix"), dict) else "",
+                scene=(s.get("sceneZh") or "").strip() or ln["no_scene"] + (s.get("prompt") or "")[:80],
+                dialogue=(s.get("dialogue") or "").strip() or ln["none"],
+                narration=(s.get("narration") or "").strip() or ln["none"],
+            ))
+        return ps.t(
+            "agent.system",
+            id=proj.get("id"), title=proj.get("title"), width=proj.get("width"), height=proj.get("height"),
+            mode=proj.get("mode"), dialogue_mode=proj.get("dialogue_mode"), gpu=gpu_line,
+            refs="\n".join(ref_lines), actors="\n".join(actor_lines), sfx="\n".join(sfx_lines),
+            shot_count=len(proj.get("shots") or []), shots="\n".join(shot_lines) or ln["no_shots"],
+            focus=ps.t("agent.focus", shot_no=_shot_no(focus_shot_index)) if focus_shot_index else "",
         )
 
     # -------------------- 对话主循环 --------------------
@@ -448,7 +449,8 @@ class DirectorAgent:
             count = 6
         dm = args.get("dialogue_mode") or proj.get("dialogue_mode") or "dialogue_en"
         sb = self.ctx.generate_storyboard(idea, count, dm, args.get("visual_style") or proj.get("prefix") or "",
-                                          proj.get("ref_images") or [], proj.get("mode") or "video")
+                                          proj.get("ref_images") or [], proj.get("mode") or "video",
+                                          rule_packs=tuple(proj.get("rule_packs") or ()))
         shots = []
         for i, s in enumerate(sb.get("shots") or []):
             shots.append({
@@ -482,13 +484,14 @@ class DirectorAgent:
         """targets: 需要同步英文的镜头 dict 列表；explicit_uids: Agent 直接给了英文的镜头（仅做确定性净化）。"""
         refs = proj.get("ref_images") or []
         ref_slots = [{"slot": i + 1, "name": r.get("name")} for i, r in enumerate(refs)]
+        packs = tuple(proj.get("rule_packs") or ())
         to_compile = [(0, s) for s in targets if s.get("uid") not in explicit_uids]
         for s in targets:
             if s.get("uid") in explicit_uids:
                 fixed = enforce_h3_rules({
                     "prompt": s.get("prompt"), "video_prompt": s.get("videoPrompt"), "dialogue": s.get("dialogue"),
                     "scene_zh": s.get("sceneZh"), "duration": s.get("duration") or 5,
-                }, ref_slots)
+                }, ref_slots, packs)
                 s.update({"prompt": fixed["prompt"], "videoPrompt": fixed["video_prompt"],
                           "dialogue": fixed["dialogue"], "duration": fixed["duration"], "promptDirty": False})
         if not to_compile:
@@ -503,7 +506,7 @@ class DirectorAgent:
                  "motion": s.get("motion") or "", "prompt": s.get("prompt") or "",
                  "video_prompt": s.get("videoPrompt") or ""}
                 for _i, s in to_compile
-            ], dm)
+            ], dm, rule_packs=packs)
         except Exception as e:  # noqa: BLE001
             for _i, s in to_compile:
                 s["promptDirty"] = True
@@ -520,7 +523,7 @@ class DirectorAgent:
                 "prompt": c["prompt"], "video_prompt": c["video_prompt"], "dialogue": c["dialogue"],
                 "scene_zh": s.get("sceneZh") or "",
                 "duration": max(int(s.get("duration") or 5), int(c.get("recommended_duration") or 5)),
-            }, ref_slots)
+            }, ref_slots, packs)
             s.update({
                 "prompt": fixed["prompt"], "videoPrompt": fixed["video_prompt"], "dialogue": fixed["dialogue"],
                 "duration": fixed["duration"], "promptDirty": False,

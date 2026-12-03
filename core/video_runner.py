@@ -28,69 +28,38 @@ from core.comfy_client import (
     wait_history,
 )
 from core.image_runner import map_ref_character_tokens
+from core.prompt_lib import get_prompts
 
 DEFAULT_TIMEOUT = 1800
 POLL_INTERVAL = 10
 
-VIDEO_CAMERA_CUES = {
-    "zoom_in": "smooth slow camera push-in",
-    "zoom_out": "smooth slow camera pull-out",
-    "pan_left": "smooth gentle camera pan left",
-    "pan_right": "smooth gentle camera pan right",
-    "static": "steady locked-off tripod shot",
-}
-
-H3_CAMERA_SENTENCES = {
-    "zoom_in": "The camera pushes in with small amplitude at slow speed.",
-    "zoom_out": "The camera pulls out with small amplitude at slow speed.",
-    "pan_left": "The camera pans left with small amplitude at slow speed.",
-    "pan_right": "The camera pans right with small amplitude at slow speed.",
-    "static": "The camera holds a static shot.",
-}
-
-
-def _strip_stiff_phrases(text):
+def _strip_stiff_phrases(text, ps):
     out = (text or "").strip()
     if not out:
         return ""
-    out = re.sub(
-        r"\bwith\s+(?:both\s+)?(?:their\s+|his\s+|her\s+)?hands?\s+in\s+(?:their\s+|his\s+|her\s+)?pockets?\b",
-        "with relaxed natural hand gestures",
-        out,
-        flags=re.I,
-    )
-    out = re.sub(
-        r"\bboth\s+men\s+",
-        "the first man leads the gesture while the second man reacts naturally and ",
-        out,
-        flags=re.I,
-    )
+    out = ps.rewrite("stiff_phrases", out)
     out = re.sub(r"\s+,", ",", out)
     out = re.sub(r"\s{2,}", " ", out).strip(" ,.")
     return out
 
 
-def _clean_style_sentence(prefix_text):
+def _clean_style_sentence(prefix_text, ps):
     raw = (prefix_text or "").strip()
     if not raw:
-        return "The target video uses a realistic live-action 35mm film style with natural warm lighting, shallow depth of field, and authentic skin texture."
-    cleaned = re.sub(
-        r",?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos|signature|letters)\b",
-        "",
-        raw,
-        flags=re.I,
-    )
+        return ps.t("h3.style.default_sentence")
+    cleaned = ps.regex("h3.style.strip_negatives").sub("", raw)
     cleaned = re.sub(r"\s+,", ",", cleaned)
     cleaned = re.sub(r",\s*,+", ", ", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ,.")
     if not cleaned:
-        return "The target video uses a realistic live-action 35mm film style with natural warm lighting and shallow depth of field."
+        return ps.t("h3.style.empty_after_clean")
     if re.match(r"^the\s+target\s+video\b", cleaned, flags=re.I):
         return cleaned if cleaned.endswith(".") else f"{cleaned}."
-    return f"The target video uses a {cleaned[0].lower() + cleaned[1:] if len(cleaned) > 1 else cleaned.lower()}."
+    style = cleaned[0].lower() + cleaned[1:] if len(cleaned) > 1 else cleaned.lower()
+    return ps.t("h3.style.sentence", style=style)
 
 
-def _extract_or_default_audio_cue(action_text, scene_text, has_dialogue=False):
+def _extract_or_default_audio_cue(action_text, scene_text, ps, has_dialogue=False):  # noqa: ARG001
     raw_cue = ""
     cleaned_action = action_text or ""
     for src in (action_text, scene_text):
@@ -103,43 +72,25 @@ def _extract_or_default_audio_cue(action_text, scene_text, has_dialogue=False):
             break
 
     if raw_cue:
-        # 剔除可能误导 H3 overall_soundscape 通道的否定词或对白词（H3 官方规范禁止在 overall_soundscape 提对白或配乐）
-        cue = re.sub(
-            r",?\s*\bno\s+(?:background\s+)?(?:spoken\s+)?(?:speech|dialogue|voiceover|music|score|vocals)\b",
-            "",
-            raw_cue,
-            flags=re.I,
-        )
-        # 剔除“人声类”环境音（chatter / murmur / conversation 等）：H3 会把它们渲染成含糊不清的人声，
-        # 台词只允许来自 <d>...</d>；无台词镜头更不应出现任何可辨/不可辨的人声
+        # overall_soundscape 通道只写物理环境音：去掉否定词与人声类环境音（词表见 prompts/base/rules.toml [audio]）
+        cue = ps.regex("audio.strip_negations").sub("", raw_cue)
+        drop = ps.regex("audio.drop_voice_items")
         parts_cue = [x.strip() for x in cue.split(",")]
-        parts_cue = [
-            x for x in parts_cue
-            if x and not re.search(
-                r"\b(?:chatter|chatting|murmur\w*|mutter\w*|babbl\w*|whisper\w*|conversations?|voices?|"
-                r"crowd\s+(?:talk|noise|chat)\w*|people\s+(?:talk|chat)\w*|talking|shouting|yelling|hawking|vendor\s+calls?|"
-                r"speech|dialogue|singing|humming)\b",
-                x,
-                flags=re.I,
-            )
-        ]
+        parts_cue = [x for x in parts_cue if x and not drop.search(x)]
         cue = ", ".join(parts_cue)
         cue = re.sub(r"\s+,", ",", cue)
         cue = re.sub(r",\s*,+", ", ", cue)
         cue = re.sub(r"\s{2,}", " ", cue).strip(" ,.")
         if cue:
-            if not re.search(r"\b(?:continues?|echoes?|fills?|sounds?|audible|throughout)\b", cue, flags=re.I):
-                sentence = f"Natural environmental sounds of {cue} continue gently throughout the scene."
+            if not ps.regex("h3.soundscape.already_sentence").search(cue):
+                sentence = ps.t("h3.soundscape.sentence", cue=cue)
             else:
                 sentence = cue[0].upper() + cue[1:]
                 if not sentence.endswith("."):
                     sentence += "."
             return cleaned_action, sentence
 
-    return (
-        cleaned_action,
-        "Realistic environmental ambience and subtle physical foley matching the movement in the scene continue gently throughout the video.",
-    )
+    return cleaned_action, ps.t("h3.soundscape.default")
 
 
 def _normalize_spoken_punctuation(text, is_cjk=False):
@@ -369,58 +320,21 @@ def select_shot_active_refs(
     )
 
 
-STATIONARY_PROP_RE = re.compile(
-    r"\b(?:stall|cart|griddle|vendor|counter|table|stove|pan|wok|crepe|desk|bench|window|booth|stand|shop)\b",
-    flags=re.I,
-)
-STALL_GRIDDLE_RE = re.compile(
-    r"\b(?:stall|cart|griddle|vendor|stove|pan|wok|crepe)\b",
-    flags=re.I,
-)
-
-
-def _upgrade_framing_for_speech(scene_text, ref_count=1):
-    """开口说台词的镜头：升级远景/纯背影为斜侧近中景，且在摊位/台面等固定交互物前自动驻足围观，防止边说边走过头把摊位甩出画面。"""
+def _upgrade_framing_for_speech(scene_text, ps, ref_count=1):
+    """开口说台词的镜头：把远景/背影升级为能看清口型的斜侧近中景，并执行 stage = "speech_framing" 的改写规则。"""
     s = (scene_text or "").strip().strip(" ,.")
     if not s:
         if ref_count >= 3:
             subj_str = _join_tag_list([f"<Subject {i + 1}>" for i in range(ref_count)])
-            return f"A medium waist-up group shot captured from a three-quarter angle frames {subj_str} conversing naturally within the scene"
+            return ps.t("h3.ref2v.framing.empty_group", subjects=subj_str)
         if ref_count == 2:
-            return "A medium waist-up two-shot captured from a three-quarter side angle frames <Subject 1> and <Subject 2> standing and conversing naturally within the scene"
-        return "A medium chest-up shot captured from a three-quarter side angle frames <Subject 1> standing engaged naturally in the scene"
+            return ps.t("h3.ref2v.framing.empty_two")
+        return ps.t("h3.ref2v.framing.empty_single")
 
-    target_framing = (
-        "Medium waist-up group shot"
-        if ref_count >= 3
-        else ("Medium waist-up two-shot" if ref_count == 2 else "Medium chest-up shot")
-    )
-    s = re.sub(
-        r"^(?:extreme\s+wide|wide|long|full|establishing)\s+shot(?:\s+from\s+behind)?\b",
-        target_framing,
-        s,
-        flags=re.I,
-    )
-    s = re.sub(r"\bfrom\s+behind(?!\s+the\b)\b", "captured from a three-quarter side angle", s, flags=re.I)
-    s = re.sub(r"\bwalking\s+away\b", "standing stationary and conversing", s, flags=re.I)
-    if STATIONARY_PROP_RE.search(s):
-        s = re.sub(
-            r"\b(?:stepping\s+forward|walking\s+(?:forward|slowly|toward|along|down|past)|strolling(?:\s+past)?)\b",
-            "standing stationary right beside the stall",
-            s,
-            flags=re.I,
-        )
-    # 软化首帧静图描述里的静态伸手指指点点（pointing at）与鼓腮咀嚼（mid-chew），避免影响开口对白表现
-    s = re.sub(r"\bpointing\s+at\b", "looking attentively at", s, flags=re.I)
-    s = re.sub(r"\bmid-chew\b", "smiling warmly", s, flags=re.I)
-    s = re.sub(r"\bsilhouetted\b", "warmly lit on their faces", s, flags=re.I)
-    s = re.sub(
-        r",?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos)\b",
-        "",
-        s,
-        flags=re.I,
-    ).strip(" ,.")
-    return s
+    fr = ps.get("h3.ref2v.framing")
+    target_framing = fr["group"] if ref_count >= 3 else (fr["two"] if ref_count == 2 else fr["single"])
+    s = ps.rewrite("speech_framing", s, vars_={"framing": target_framing})
+    return s.strip(" ,.")
 
 
 def _strip_timeline_tags(action_text):
@@ -446,37 +360,43 @@ def build_video_prompt(
     dialogue_lang="",
     audio_slot_map=None,
     char_audio_map=None,
+    rule_packs=(),
 ):
     """
-    构造适配不同视频后端的高自然度动态与原声口型同步提示词：
+    构造适配不同视频后端的高自然度动态与原声口型同步提示词（文本模板见 prompts/base/video_*.toml）：
     - local_r2v: MiniMax H3 Ref2VA 官方六段式规范（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music）
     - local_i2v / local_t2v: MiniMax H3 Base 官方三段式规范（integrated_multimodal_description / overall_soundscape / non_diegetic_music）
     - bailian_r2v: 百炼万相 R2V（character1 / character2 槽位绑定）
     - bailian_i2v / bailian_t2v: 百炼万相 I2V/T2V（强化主体微动作与自然肢体交互）
+    rule_packs: 项目启用的规则包（prompts/packs/*.toml），决定场景专用的改写规则与锚点。
     """
-    raw_action = _strip_stiff_phrases(video_prompt)
-    raw_base = _strip_stiff_phrases(base_prompt)
+    ps = get_prompts(rule_packs)
+    raw_action = _strip_stiff_phrases(video_prompt, ps)
+    raw_base = _strip_stiff_phrases(base_prompt, ps)
     clean_prefix = (prefix or "").strip().strip(" ,.")
     motion_key = (motion or "").strip().lower()
-    camera_cue = VIDEO_CAMERA_CUES.get(motion_key, "steady natural handheld camera")
-    h3_cam_sentence = H3_CAMERA_SENTENCES.get(
-        motion_key, "The camera moves with subtle handheld breathing motion at slow speed."
-    )
+    bl_cams = ps.get("bailian.camera")
+    h3_cams = ps.get("h3.camera")
+    camera_cue = bl_cams.get(motion_key) or bl_cams["default"]
+    h3_cam_sentence = h3_cams.get(motion_key) or h3_cams["default"]
+    medium = ps.detect_medium(clean_prefix)
     has_dlg_input = bool((dialogue or "").strip())
 
     # 1. 百炼万相 R2V（character1 / character2 官方标识语法）
     if target_engine == "bailian_r2v":
-        core = raw_action or raw_base or "character1 interacts naturally in the scene"
+        core = raw_action or raw_base or ps.t("bailian.r2v.default_core")
         mapped = map_ref_character_tokens(core, ref_labels=ref_labels, target="bailian_r2v")
         if ref_count >= 2 and "character1" not in mapped.lower() and "character2" not in mapped.lower():
-            mapped = f"character1 on the left and character2 beside them: {mapped}"
+            mapped = ps.t("bailian.r2v.two_refs", text=mapped)
         elif ref_count == 1 and "character1" not in mapped.lower():
-            mapped = f"character1: {mapped}"
+            mapped = ps.t("bailian.r2v.one_ref", text=mapped)
         style_head = f"{clean_prefix}. " if clean_prefix and ref_count == 0 else ""
-        return f"{style_head}{mapped}, natural staggered human motion and expressive reactions, {camera_cue}"
+        return ps.t("bailian.r2v.prompt", style_head=style_head, text=mapped, camera=camera_cue)
 
     # 2. 本地 MiniMax H3 Ref2VA（严格遵循官方 skills/h3-prompt-writing/references/ref-en.txt 六段式结构）
     if target_engine == "local_r2v":
+        sp = ps.get("h3.ref2v.speech")
+        silent = ps.get("h3.ref2v.silent")
         eff_ref_count = max(1, int(ref_count or len(ref_labels or []) or 1))
         dlg_plan = plan_h3_shot_dialogue(
             dialogue,
@@ -492,7 +412,7 @@ def build_video_prompt(
         char_to_audio_num = dlg_plan["char_to_audio_num"]
 
         act_no_aud, soundscape_sentence = _extract_or_default_audio_cue(
-            raw_action, raw_base, has_dialogue=has_spoken
+            raw_action, raw_base, ps, has_dialogue=has_spoken
         )
         soundscape_sentence = map_ref_character_tokens(
             soundscape_sentence, ref_labels=ref_labels, target="plain"
@@ -503,12 +423,7 @@ def build_video_prompt(
         )
 
         # Section 1: subject_definitions
-        subj_lines = []
-        for idx in range(eff_ref_count):
-            snum = idx + 1
-            subj_lines.append(
-                f"<Subject {snum}> is the person in <Picture {snum}>, preserving their exact facial structure, age, hair, headwear or glasses, and outfit."
-            )
+        subj_lines = [ps.t("h3.ref2v.subject_def", n=idx + 1) for idx in range(eff_ref_count)]
         audio_pairs = sorted(char_to_audio_num.items(), key=lambda kv: kv[1])
         for cnum, anum in audio_pairs:
             spk_id = speaker_map.get(cnum, f"S{anum}")
@@ -516,69 +431,38 @@ def build_video_prompt(
                 (t["lang_name"] for t in turns if t["char_num"] == cnum),
                 "Chinese" if str(dialogue_lang).lower() == "zh" else "English",
             )
-            subj_lines.append(
-                f"<Audio {anum}> is the voice-timbre reference for <Subject {cnum}> ({spk_id}), containing a spoken {first_lang} vocal layer."
-            )
+            subj_lines.append(ps.t("h3.ref2v.audio_def", a=anum, c=cnum, speaker=spk_id, lang=first_lang))
 
         # Section 2: summary
         subj_list_str = _join_tag_list([f"<Subject {i + 1}>" for i in range(eff_ref_count)])
         if audio_pairs:
             aud_list_str = _join_tag_list([f"<Audio {anum}>" for _, anum in audio_pairs])
-            summary_line = (
-                f"[reference generation + audio reference] The target video shows {subj_list_str} interacting in a live-action scene, "
-                f"using {aud_list_str} as the vocal timbre reference for synchronized on-screen lip-synced dialogue."
-            )
+            summary_line = ps.t("h3.ref2v.summary_audio", subjects=subj_list_str, audios=aud_list_str, medium=medium)
         else:
-            summary_line = (
-                f"[reference generation] The target video shows {subj_list_str} interacting naturally in a live-action scene with realistic environmental sound."
-            )
+            summary_line = ps.t("h3.ref2v.summary_plain", subjects=subj_list_str, medium=medium)
 
         # Section 3: retention_analysis（注意官方规范：retention_analysis 严禁出现 (S1)/(S2)）
-        ret_lines = []
-        for idx in range(eff_ref_count):
-            snum = idx + 1
-            ret_lines.append(
-                f"<Subject {snum}> (appears in [Shot 1]): fully_preserved - exact facial identity, head proportions, and clothing from <Picture {snum}> are retained without blending."
-            )
-        for cnum, anum in audio_pairs:
-            ret_lines.append(
-                f"<Audio {anum}>: reference - its vocal timbre, pitch, and delivery cadence guide the on-screen dialogue of <Subject {cnum}> without copying the original signal."
-            )
+        ret_lines = [ps.t("h3.ref2v.retention_subject", n=idx + 1) for idx in range(eff_ref_count)]
+        ret_lines += [ps.t("h3.ref2v.retention_audio", a=anum, c=cnum) for cnum, anum in audio_pairs]
 
         # Section 4: detailed_description
-        style_sentence = _clean_style_sentence(clean_prefix)
+        style_sentence = _clean_style_sentence(clean_prefix, ps)
         if has_spoken:
-            framed_scene = _upgrade_framing_for_speech(scene_subj, ref_count=eff_ref_count)
+            framed_scene = _upgrade_framing_for_speech(scene_subj, ps, ref_count=eff_ref_count)
             if not re.search(r"<subject\s+\d+>", framed_scene, flags=re.I):
-                if eff_ref_count >= 3:
-                    framed_scene = f"Medium waist-up group shot of {subj_list_str} with clear facial visibility, {framed_scene}"
-                elif eff_ref_count == 2:
-                    framed_scene = f"Medium waist-up two-shot of <Subject 1> on the left and <Subject 2> on the right with clear facial visibility, {framed_scene}"
-                else:
-                    framed_scene = f"Medium chest-up shot of <Subject 1> with clear facial visibility, {framed_scene}"
+                key = "untagged_group" if eff_ref_count >= 3 else ("untagged_two" if eff_ref_count == 2 else "untagged_single")
+                framed_scene = ps.t(f"h3.ref2v.framing.{key}", subjects=subj_list_str, scene=framed_scene)
 
-            has_stationary_prop = bool(STATIONARY_PROP_RE.search(framed_scene))
-            is_stall_griddle = bool(STALL_GRIDDLE_RE.search(framed_scene))
-            if has_stationary_prop:
-                prop_label = "the stall" if is_stall_griddle else "the table"
-                subj_ref_word = "the character" if eff_ref_count == 1 else "the characters"
+            # 场景锚点（prompts/*.toml [[anchor]]）：围绕固定道具说台词时锁定站位与运镜
+            anchor = ps.match_anchor(framed_scene)
+            if anchor:
+                who = sp["who_single"] if eff_ref_count == 1 else sp["who_group"]
                 eff_cam_sentence = (
-                    f"The camera holds a steady framing keeping {subj_ref_word} and {prop_label} clearly in view, with a subtle slow push-in."
-                    if motion_key in ("pan_left", "pan_right", "zoom_in")
+                    ps.t("h3.ref2v.speech.anchor_camera", who=who, prop=anchor["prop_label"])
+                    if motion_key in sp["anchor_camera_motions"]
                     else h3_cam_sentence
                 )
-                if is_stall_griddle:
-                    anchor_clause = (
-                        " The character remains standing right beside the stall throughout the entire shot without walking past it, keeping the sizzling griddle clearly visible in the foreground."
-                        if eff_ref_count == 1
-                        else " They remain standing right beside the stall throughout the entire shot without walking past it, keeping the sizzling griddle clearly visible in the foreground."
-                    )
-                else:
-                    anchor_clause = (
-                        " The character remains at the table throughout the entire shot without drifting out of frame."
-                        if eff_ref_count == 1
-                        else " They remain in position around the table throughout the entire shot without drifting out of frame."
-                    )
+                anchor_clause = anchor["hold_single"] if eff_ref_count == 1 else anchor["hold_group"]
             else:
                 eff_cam_sentence = h3_cam_sentence
                 anchor_clause = ""
@@ -587,9 +471,7 @@ def build_video_prompt(
             spoken_char_nums = {t["char_num"] for t in turns}
             for t_idx, t in enumerate(turns):
                 cnum = t["char_num"]
-                spk_id = t["speaker_id"]
                 anum = t["audio_num"]
-                lang_name = t["lang_name"]
                 line_txt = t["line"]
                 others = [n for n in range(1, eff_ref_count + 1) if n != cnum]
                 partner_num = t.get("target_char_num")
@@ -602,147 +484,117 @@ def build_video_prompt(
                     elif others:
                         partner_num = others[0]
                 primary_other = f"<Subject {partner_num}>" if partner_num else ""
-                others_str = _join_tag_list([f"<Subject {n}>" for n in others])
                 is_exclaim = "!" in line_txt or "！" in line_txt
 
-                lead_word = "At the start of the shot," if t_idx == 0 else "Immediately afterward,"
+                lead_word = sp["lead_first"] if t_idx == 0 else sp["lead_next"]
                 if primary_other:
-                    if is_stall_griddle:
-                        gaze_dir = (
-                            f"leans slightly toward the sizzling griddle watching the food being made and glances at {primary_other} without looking into the camera lens"
-                            if t_idx == 0
-                            else f"looks down at the steaming food on the stall and turns excitedly toward {primary_other} without looking into the camera lens"
-                        )
-                    else:
-                        gaze_dir = (
-                            f"watches the scene in front of them and glances naturally toward {primary_other} without looking into the camera lens"
-                            if t_idx == 0
-                            else f"turns naturally toward {primary_other} without looking into the camera lens"
-                        )
+                    gaze_key = "gaze_first" if t_idx == 0 else "gaze_next"
+                    gaze_tpl = (anchor or {}).get(gaze_key) or sp[gaze_key]
+                    gaze_dir = ps.t_str(gaze_tpl, partner=primary_other)
                 else:
-                    gaze_dir = "keeps a natural in-world eye-line on the scene in front of them without looking into the camera lens"
-                voice_ref_phrase = (
-                    f"in the exact vocal timbre and cadence referenced from <Audio {anum}>"
-                    if anum
-                    else "in a clear natural conversational voice"
-                )
+                    gaze_dir = sp["gaze_alone"]
+                voice_ref_phrase = ps.t("h3.ref2v.speech.voice_ref", a=anum) if anum else sp["voice_plain"]
                 if others:
                     passive_others = [
                         n for n in others if f"<subject {n}>" not in (act_subj or "").lower()
                     ]
                     if t_idx == 0:
-                        gesture_desc = (
-                            "gestures animatedly with one hand and intense facial energy"
-                            if is_exclaim
-                            else "tilts their head slightly with a restrained open-palm gesture"
-                        )
+                        gesture_desc = sp["gesture_exclaim"] if is_exclaim else sp["gesture_calm"]
                         if passive_others:
-                            p_str = _join_tag_list([f"<Subject {n}>" for n in passive_others])
-                            watch_verb = "remains" if len(passive_others) == 1 else "remain"
-                            body_cue = (
-                                f"{gesture_desc} while {p_str} {watch_verb} relaxed with hands down watching quietly (never pointing simultaneously)"
+                            body_cue = ps.t(
+                                "h3.ref2v.speech.passive_watch",
+                                gesture=gesture_desc,
+                                others=_join_tag_list([f"<Subject {n}>" for n in passive_others]),
+                                verb=sp["verb_one"] if len(passive_others) == 1 else sp["verb_many"],
                             )
                         else:
                             body_cue = gesture_desc
                     else:
-                        body_cue = "nods naturally with composed, un-mirrored body language"
+                        body_cue = sp["follow_up_body"]
                 else:
                     if act_subj:
                         body_cue = act_subj.rstrip(" .")
-                    elif is_exclaim:
-                        body_cue = "leans forward with wide intense eyes and explosive animated energy"
                     else:
-                        body_cue = "shifts posture subtly with relaxed natural body language"
-                spoken_sentences.append(
-                    f"{lead_word} <Subject {cnum}> ({spk_id}) {gaze_dir}, {body_cue}, opens their mouth with clear, expressive lip articulation, and says {voice_ref_phrase}: <d>[{lang_name}] {line_txt}</d> <Subject {cnum}> then closes their lips naturally."
-                )
+                        body_cue = sp["solo_exclaim"] if is_exclaim else sp["solo_calm"]
+                spoken_sentences.append(ps.t(
+                    "h3.ref2v.speech.turn",
+                    lead=lead_word, c=cnum, speaker=t["speaker_id"], gaze=gaze_dir, body=body_cue,
+                    voice=voice_ref_phrase, lang=t["lang_name"], line=line_txt,
+                ))
 
             silent_nums = [n for n in range(1, eff_ref_count + 1) if n not in spoken_char_nums]
             if silent_nums:
-                silent_str = _join_tag_list([f"<Subject {n}>" for n in silent_nums])
-                keep_v = "keeps" if len(silent_nums) == 1 else "keep"
-                spoken_sentences.append(
-                    f"Meanwhile, {silent_str} {keep_v} their lips closed without speaking any words."
-                )
+                spoken_sentences.append(ps.t(
+                    "h3.ref2v.speech.silent_others",
+                    subjects=_join_tag_list([f"<Subject {n}>" for n in silent_nums]),
+                    verb=sp["keep_one"] if len(silent_nums) == 1 else sp["keep_many"],
+                ))
 
             extra_action = (
                 f" {act_subj.rstrip(' .')}."
                 if (act_subj and eff_ref_count >= 2)
                 else ""
             )
-            shot_one = (
-                f"[Shot 1] {framed_scene}.{anchor_clause} {eff_cam_sentence}{extra_action} "
-                f"{' '.join(spoken_sentences)}"
+            shot_one = ps.t(
+                "h3.ref2v.speech.shot",
+                scene=framed_scene, anchor=anchor_clause, camera=eff_cam_sentence,
+                extra=extra_action, turns=" ".join(spoken_sentences),
             )
         else:
-            base_scene = re.sub(
-                r"\b(?:chatting|talking|conversing|speaking|gossiping)\b",
-                "interacting",
-                scene_subj,
-                flags=re.I,
-            )
+            base_scene = ps.rewrite("silent_scene", scene_subj)
             if not re.search(r"<subject\s+\d+>", f"{base_scene} {act_subj}", flags=re.I):
                 if eff_ref_count >= 2:
-                    base_scene = f"{subj_list_str}: {base_scene}" if base_scene else f"{subj_list_str} interact naturally in the scene"
+                    base_scene = (
+                        ps.t("h3.ref2v.silent.untagged_with_scene", subjects=subj_list_str, scene=base_scene)
+                        if base_scene
+                        else ps.t("h3.ref2v.silent.untagged_group_empty", subjects=subj_list_str)
+                    )
                 else:
-                    base_scene = f"<Subject 1>: {base_scene}" if base_scene else "<Subject 1> moves naturally in the scene"
-            act_subj = re.sub(
-                r"\b(?:chatting|talking|conversing|speaking|gossiping)\b", "interacting", act_subj, flags=re.I
-            )
-            motion_body = (
-                f" {act_subj}."
-                if act_subj
-                else " The characters shift posture naturally with asynchronous hand gestures, blinking, and lifelike facial expressions."
-            )
+                    base_scene = (
+                        ps.t("h3.ref2v.silent.untagged_with_scene", subjects="<Subject 1>", scene=base_scene)
+                        if base_scene
+                        else silent["untagged_single_empty"]
+                    )
+            act_subj = ps.rewrite("silent_scene", act_subj)
+            motion_body = f" {act_subj}." if act_subj else silent["default_motion"]
             # 无台词镜头：明确不说话，避免模型对“边走边比划”的镜头自行生成含糊人声；允许进食动作
             who = (
-                "All characters stay"
+                silent["who_group"]
                 if eff_ref_count >= 3
-                else ("Both characters stay" if eff_ref_count == 2 else "The character stays")
+                else (silent["who_two"] if eff_ref_count == 2 else silent["who_single"])
             )
-            motion_body += (
-                f" {who} silent throughout: no one speaks, and mouths move only for eating, breathing,"
-                " or natural expressions, communicating through gestures, glances, and facial expressions."
-            )
-            shot_one = f"[Shot 1] {base_scene}. {h3_cam_sentence}{motion_body}"
+            motion_body += ps.t("h3.ref2v.silent.no_speech", who=who)
+            shot_one = ps.t("h3.ref2v.silent.shot", scene=base_scene, camera=h3_cam_sentence, motion=motion_body)
 
-        return (
-            "subject_definitions:\n"
-            + "\n".join(subj_lines)
-            + "\n\nsummary:\n"
-            + summary_line
-            + "\n\nretention_analysis:\n"
-            + "\n".join(ret_lines)
-            + "\n\ndetailed_description:\n"
-            + f"{style_sentence}\n{shot_one}"
-            + "\n\noverall_soundscape:\n"
-            + soundscape_sentence
-            + "\n\nnon_diegetic_music:\nN/A"
+        return ps.t(
+            "h3.ref2v.document",
+            subjects="\n".join(subj_lines),
+            summary=summary_line,
+            retention="\n".join(ret_lines),
+            style=style_sentence,
+            shot=shot_one,
+            soundscape=soundscape_sentence,
         )
 
     # 3. 百炼万相 I2V / T2V
     if target_engine in ("bailian_i2v", "bailian_t2v"):
-        act_no_aud, _ = _extract_or_default_audio_cue(raw_action, raw_base, has_dialogue=has_dlg_input)
+        act_no_aud, _ = _extract_or_default_audio_cue(raw_action, raw_base, ps, has_dialogue=has_dlg_input)
         plain_act = map_ref_character_tokens(act_no_aud, ref_labels=ref_labels, target="plain")
         plain_base = map_ref_character_tokens(raw_base, ref_labels=ref_labels, target="plain")
         if has_first_frame:
             if plain_act:
-                return f"{plain_act}, natural staggered body language, expressive facial micro-reactions and lively background activity, {camera_cue}"
-            lively = re.sub(
-                r"\bstanding\b",
-                "shifting weight naturally and gesturing while talking" if has_dlg_input else "shifting weight naturally and gesturing",
-                plain_base,
-                flags=re.I,
+                return ps.t("bailian.i2v.with_action", action=plain_act, camera=camera_cue)
+            bi = ps.get("bailian.i2v")
+            lively = ps.regex("bailian.i2v.standing_pattern").sub(
+                bi["standing_spoken"] if has_dlg_input else bi["standing_silent"], plain_base
             )
-            return (
-                "Natural lifelike motion: the characters turn their heads, gesture asymmetrically with their hands, "
-                f"blink and exchange natural expressions while background people and elements move organically. {lively}, {camera_cue}"
-            )
-        core = plain_act or plain_base or "cinematic natural character movement"
+            return ps.t("bailian.i2v.lively", base=lively, camera=camera_cue)
+        core = plain_act or plain_base or ps.t("bailian.t2v.default_core")
         parts = [p for p in (clean_prefix, core, camera_cue) if p]
         return ", ".join(parts)
 
     # 4. 本地 MiniMax H3 Base（首帧图生视频 I2VA / 纯文生视频 T2VA，遵循官方 base-en.txt 三段式结构）
+    hb = ps.get("h3.base")
     dlg_plan = plan_h3_shot_dialogue(
         dialogue,
         dialogue_lang=dialogue_lang,
@@ -750,7 +602,7 @@ def build_video_prompt(
         ref_count=ref_count,
     )
     act_no_aud, soundscape_sentence = _extract_or_default_audio_cue(
-        raw_action, raw_base, has_dialogue=dlg_plan["has_spoken"]
+        raw_action, raw_base, ps, has_dialogue=dlg_plan["has_spoken"]
     )
     plain_act = _strip_timeline_tags(
         map_ref_character_tokens(act_no_aud, ref_labels=ref_labels, target="plain")
@@ -758,40 +610,34 @@ def build_video_prompt(
     plain_base = map_ref_character_tokens(raw_base, ref_labels=ref_labels, target="plain")
     if not dlg_plan["has_spoken"]:
         # 无台词镜头避免“聊天/说话”类动词诱发模型自行生成含糊人声
-        plain_act = re.sub(r"\b(?:chatting|talking|conversing|speaking|gossiping)\b", "interacting", plain_act, flags=re.I)
-        plain_base = re.sub(r"\b(?:chatting|talking|conversing|speaking|gossiping)\b", "interacting", plain_base, flags=re.I)
-
+        plain_act = ps.rewrite("silent_scene", plain_act)
+        plain_base = ps.rewrite("silent_scene", plain_base)
     dlg_inline = ""
     if dlg_plan["has_spoken"]:
-        parts = []
-        for t in dlg_plan["turns"]:
-            ord_label = "first character" if t["char_num"] == 1 else "second character"
-            parts.append(
-                f"The {ord_label} ({t['speaker_id']}) opens their mouth clearly and says: <d>[{t['lang_name']}] {t['line']}</d>"
+        parts = [
+            ps.t(
+                "h3.base.turn",
+                ordinal=hb["ordinal_first"] if t["char_num"] == 1 else hb["ordinal_other"],
+                speaker=t["speaker_id"], lang=t["lang_name"], line=t["line"],
             )
+            for t in dlg_plan["turns"]
+        ]
         dlg_inline = " " + " ".join(parts)
-
+    medium_cap = medium[:1].upper() + medium[1:]
     if has_first_frame:
-        lively_base = re.sub(
-            r"\bstanding\b",
-            "conversing with relaxed posture" if dlg_plan["has_spoken"] else "standing with relaxed posture",
-            plain_base,
-            flags=re.I,
+        lively_base = ps.regex("h3.base.standing_pattern").sub(
+            hb["standing_spoken"] if dlg_plan["has_spoken"] else hb["standing_silent"], plain_base
         )
-        action_detail = plain_act or "the subjects shift their posture naturally, turning their heads with relaxed hand gestures and blinking"
         base_clause = f" ({lively_base})" if lively_base else ""
-        return (
-            "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
-            f"integrated_multimodal_description: [Shot 1] Live-action, cinematic, starting from the exact composition and subjects shown in <Picture 1>{base_clause}, {action_detail}. {h3_cam_sentence}{dlg_inline}\n\n"
-            f"overall_soundscape: {soundscape_sentence}\n\n"
-            "non_diegetic_music: N/A"
+        return ps.t(
+            "h3.base.i2v",
+            Medium=medium_cap, base_clause=base_clause, action=plain_act or hb["default_action"],
+            camera=h3_cam_sentence, dialogue=dlg_inline, soundscape=soundscape_sentence,
         )
-
-    core = plain_act or plain_base or "a realistic scene with gentle natural motion"
-    return (
-        f"integrated_multimodal_description: [Shot 1] Live-action, cinematic, {core}. {h3_cam_sentence}{dlg_inline}\n\n"
-        f"overall_soundscape: {soundscape_sentence}\n\n"
-        "non_diegetic_music: N/A"
+    return ps.t(
+        "h3.base.t2v",
+        Medium=medium_cap, core=plain_act or plain_base or hb["default_core"],
+        camera=h3_cam_sentence, dialogue=dlg_inline, soundscape=soundscape_sentence,
     )
 
 

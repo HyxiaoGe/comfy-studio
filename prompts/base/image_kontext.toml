@@ -1,0 +1,26 @@
+# FLUX.1 Kontext 参考生图（Change-First + Identity-Lock 结构）
+
+[kontext]
+empty = "Keep the exact same person or people from the reference image unchanged in natural daylight."
+# 用户已经写了 Edit / Place 之类的指令头时，不再套 place_lead
+edit_verb = '^(?:edit|place|put|transform|recreate)\b'
+place_lead = "Place the reference character(s) into a new live-action scene with natural dynamic body language and expressive faces: {{scene}}"
+lock_multi = "Strictly preserve each character's distinct facial identity, ethnicity, age, eye color, hairstyle, facial hair/glasses, and exact outfit from their corresponding Reference Image (Reference Image 1, Reference Image 2, etc.) without blending or swapping features between characters or other people in the scene. Adapt their head angles, natural hand gestures, and facial expressions organically to the action, with consistent scene lighting on all faces."
+lock_single = "Strictly preserve the exact facial identity, ethnicity, age, eye color, hairstyle, glasses/facial hair, and outfit of each person from the reference image without blending their features with background passersby or vendors, while naturally changing their body orientation, active hand gestures, and facial expressions to match the action."
+prompt = "{{lead}}. {{lock}}"
+
+# 清理 SDXL 时代遗留、会覆盖参考图服饰或锁死肢体的词（按顺序执行）
+[[kontext.cleanup]]
+id = "drop_hoodie"
+pattern = '\b(?:wearing|in)\s+(?:an?\s+)?(?:oversized\s+)?hoodie\b'
+replace = ""
+
+[[kontext.cleanup]]
+id = "no_hands_in_pockets"
+pattern = '\bwith\s+(?:both\s+)?(?:their\s+|his\s+|her\s+)?hands?\s+in\s+(?:their\s+|his\s+|her\s+)?pockets?\b'
+replace = "with natural relaxed hand gestures"
+
+[[kontext.cleanup]]
+id = "drop_reference_phrase"
+pattern = '\bfrom\s+the\s+reference\s+images?\b'
+replace = ""

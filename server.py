@@ -68,6 +68,7 @@ from core.comfy_progress import ComfyProgressListener  # noqa: E402
 from core.oss_relay import oss_relay_available, relay_download_outputs, relay_upload_input  # noqa: E402
 from core.director_agent import DirectorAgent, default_tool_llm, get_agent_llm_config  # noqa: E402
 from core.prompt_rules import enforce_h3_rules  # noqa: E402
+from core.prompt_lib import PromptError, available_packs, normalize_packs  # noqa: E402
 from core.ffmpeg_composer import (  # noqa: E402
     DEFAULT_DURATION,
     DEFAULT_FPS,
@@ -675,11 +676,24 @@ def compiler_available():
     return is_llm_configured() or _load_fake_llm() is not None
 
 
-def run_compile_shots(prefix, ref_images, shots, dialogue_mode="dialogue_en", mode="compile"):
+def project_rule_packs(project_id=None, proj=None):
+    """项目启用的提示词规则包（prompts/packs/*.toml）。不存在的规则包会被忽略并打印警告，不阻断出片。"""
+    if proj is None and project_id:
+        proj = get_store().get_project(project_id)
+    packs = []
+    for p in (proj or {}).get("rule_packs") or []:
+        try:
+            packs.extend(normalize_packs([p]))
+        except PromptError as e:
+            print(f"[prompts] 项目 {(proj or {}).get('id')} 引用的规则包无效，已忽略：{e}")
+    return tuple(packs)
+
+
+def run_compile_shots(prefix, ref_images, shots, dialogue_mode="dialogue_en", mode="compile", rule_packs=()):
     fake = _load_fake_llm()
     llm_call = getattr(fake, "compile_llm", None) if fake else None
     return compile_shots_prompts(prefix, ref_images, shots, dialogue_mode=dialogue_mode,
-                                 llm_call=llm_call, mode=mode)
+                                 llm_call=llm_call, mode=mode, rule_packs=rule_packs)
 
 
 def apply_compiled_to_project(project_id, compiled):
@@ -720,7 +734,8 @@ def compile_dirty_shots(shots, prefix, ref_images, dialogue_mode, project_id="")
     dirty = [s for s in shots if s.get("prompt_dirty")]
     if not dirty or not compiler_available():
         return shots, []
-    res = run_compile_shots(prefix, ref_images, dirty, dialogue_mode=dialogue_mode)
+    res = run_compile_shots(prefix, ref_images, dirty, dialogue_mode=dialogue_mode,
+                            rule_packs=project_rule_packs(project_id))
     by_uid = {c["uid"]: c for c in res["shots"]}
     out = []
     for s in shots:
@@ -1023,6 +1038,7 @@ def new_video_job(
     norm_shots = []
     uids = []
     all_needed_audios = []
+    rule_packs = project_rule_packs(project_id)
     for idx, s in enumerate(shots):
         ff = "" if norm_provider == "local_r2v" else (s.get("first_frame_filename") or "").strip()
         try:
@@ -1093,6 +1109,7 @@ def new_video_job(
             dialogue=raw_dlg,
             dialogue_lang=raw_dlg_lang,
             char_audio_map=shot_aud_map if target_engine == "local_r2v" else None,
+            rule_packs=rule_packs,
         )
         uid = s.get("uid") if isinstance(s.get("uid"), str) else (
             shot_uids[idx] if shot_uids and idx < len(shot_uids) and isinstance(shot_uids[idx], str) else ""
@@ -1868,16 +1885,16 @@ class AgentContext:
             return (n * 6, 0.0)
         return gpu_mgr.estimate(n, target, need_wake)
 
-    def generate_storyboard(self, idea, shot_count, dialogue_mode, visual_style, ref_images, mode):
+    def generate_storyboard(self, idea, shot_count, dialogue_mode, visual_style, ref_images, mode, rule_packs=()):
         res = generate_storyboard(idea=idea, shot_count=shot_count, visual_style=visual_style,
                                   mode="video" if mode == "video" else "storyboard",
-                                  ref_images=ref_images, dialogue_mode=dialogue_mode)
+                                  ref_images=ref_images, dialogue_mode=dialogue_mode, rule_packs=rule_packs)
         return res["storyboard"]
 
-    def compile_shots(self, prefix, ref_images, shots, dialogue_mode):
+    def compile_shots(self, prefix, ref_images, shots, dialogue_mode, rule_packs=()):
         if not compiler_available():
             raise RuntimeError("未配置大模型 Key")
-        return run_compile_shots(prefix, ref_images, shots, dialogue_mode=dialogue_mode)
+        return run_compile_shots(prefix, ref_images, shots, dialogue_mode=dialogue_mode, rule_packs=rule_packs)
 
     def render_shots(self, pid, shot_indices0, target, need_wake):
         proj = get_store().get_project(pid)
@@ -1920,7 +1937,7 @@ class AgentContext:
         payload, _compiled = compile_dirty_shots(payload, proj.get("prefix") or "", refs,
                                                  dm if dm != "narration" else "dialogue_en", project_id=pid)
         ref_slots = [{"slot": i + 1, "name": r.get("name")} for i, r in enumerate(refs) if isinstance(r, dict)]
-        payload = [dict(s, **enforce_h3_rules(s, ref_slots)) for s in payload]
+        payload = [dict(s, **enforce_h3_rules(s, ref_slots, project_rule_packs(proj=proj))) for s in payload]
         base_seed = int(proj.get("seed") or DEFAULT_SEED)
         seed = (base_seed + int(time.time())) % 2147483000 + 1
         job = new_video_job(
@@ -2328,6 +2345,8 @@ class Handler(BaseHTTPRequestHandler):
                 template_id=(qs.get("template_id") or [""])[0],
                 actor_id=(qs.get("actor_id") or [""])[0],
                 show_all=(qs.get("all") or ["0"])[0] == "1")})
+        elif path == "/api/prompt-packs":
+            self._json({"packs": available_packs()})
         elif path == "/api/actor-templates":
             self._json({
                 "templates": load_actor_templates(),
@@ -3056,7 +3075,8 @@ class Handler(BaseHTTPRequestHandler):
                 "video_prompt": s.get("video_prompt") if s.get("video_prompt") is not None else s.get("videoPrompt", ""),
             })
         try:
-            res = run_compile_shots(prefix, refs, norm, dialogue_mode=dm, mode=mode)
+            res = run_compile_shots(prefix, refs, norm, dialogue_mode=dm, mode=mode,
+                                    rule_packs=project_rule_packs(proj=proj))
         except ValueError as e:
             self._json({"error": str(e)}, 400)
             return
@@ -3260,6 +3280,7 @@ class Handler(BaseHTTPRequestHandler):
                 mode=mode,
                 ref_images=ref_images,
                 dialogue_mode=dialogue_mode,
+                rule_packs=project_rule_packs(data.get("project_id") if isinstance(data.get("project_id"), str) else ""),
             )
             self._json(res)
         except Exception as e:  # noqa: BLE001
@@ -3365,6 +3386,15 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             self._json({"error": "项目数据必须是 JSON 对象"}, 400)
             return
+        if "rule_packs" in data:
+            if not isinstance(data["rule_packs"], list):
+                self._json({"error": "rule_packs 必须是规则包 id 数组"}, 400)
+                return
+            try:
+                data["rule_packs"] = list(normalize_packs(data["rule_packs"]))
+            except PromptError as e:
+                self._json({"error": str(e)}, 400)
+                return
         proj = get_store().upsert_project(data)
         self._json({"project": proj})
 
@@ -3492,7 +3522,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         ref_slots = [{"slot": i + 1, "name": r.get("name")} for i, r in enumerate(ref_images) if isinstance(r, dict)]
-        cleaned_shots = [dict(s, **enforce_h3_rules(s, ref_slots)) for s in cleaned_shots]
+        gv_pid = data.get("project_id") if isinstance(data.get("project_id"), str) else ""
+        cleaned_shots = [dict(s, **enforce_h3_rules(s, ref_slots, project_rule_packs(gv_pid))) for s in cleaned_shots]
 
         seed = data.get("seed")
         if not isinstance(seed, int) or isinstance(seed, bool):

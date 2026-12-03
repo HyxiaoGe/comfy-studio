@@ -1,0 +1,135 @@
+# 通用改写规则：对所有项目生效。
+# 只放与具体剧集无关的规则；某部剧专用的规则请写进 prompts/packs/<pack>.toml。
+#
+# [[rewrite]] 字段
+#   id        唯一标识，规则包可用同 id 覆盖，或用 insert_before 插队
+#   stage     生效阶段（见下）
+#   skip_if   条件数组，任一满足则整组跳过
+#   warning   文本被改动时提示给用户的话（可选）
+#   rules     依次执行的 re.sub：pattern / replace / flags（默认 i）/ only_if（条件）
+# 条件字段（同时满足）：scene / text / text_not（正则），scene_empty（布尔）
+#   text  = 当前正在改写的英文文本；scene = 中文画面描述 + 字幕
+#
+# stage 一览
+#   stiff_phrases   视频提示词入口：去掉呆板站桩姿势
+#   speech_framing  H3 Ref2VA 有台词镜头：把构图改成能看清口型的近中景
+#   silent_scene    无台词镜头：去掉会诱发模型生成含糊人声的「聊天」类动词
+#   llm_output      LLM 生成/编译出的英文提示词入库前的修正
+
+[[rewrite]]
+id = "no_hands_in_pockets"
+stage = "stiff_phrases"
+rules = [
+  { pattern = '\bwith\s+(?:both\s+)?(?:their\s+|his\s+|her\s+)?hands?\s+in\s+(?:their\s+|his\s+|her\s+)?pockets?\b', replace = "with relaxed natural hand gestures" },
+]
+
+[[rewrite]]
+id = "no_mirrored_pair"
+stage = "stiff_phrases"
+rules = [
+  { pattern = '\bboth\s+men\s+', replace = "the first man leads the gesture while the second man reacts naturally and " },
+]
+
+[[rewrite]]
+id = "framing_for_lipsync"
+stage = "speech_framing"
+rules = [
+  { pattern = '^(?:extreme\s+wide|wide|long|full|establishing)\s+shot(?:\s+from\s+behind)?\b', replace = "{{framing}}" },
+  { pattern = '\bfrom\s+behind(?!\s+the\b)\b', replace = "captured from a three-quarter side angle" },
+  { pattern = '\bwalking\s+away\b', replace = "standing stationary and conversing" },
+]
+
+# 围绕固定台面说台词时原地站定，防止边说边走出画面
+[[rewrite]]
+id = "hold_at_fixed_prop"
+stage = "speech_framing"
+rules = [
+  { pattern = '\b(?:stepping\s+forward|walking\s+(?:forward|slowly|toward|along|down|past)|strolling(?:\s+past)?)\b', replace = "standing stationary right beside the table", only_if = { text = '\b(?:counter|table|desk|bench|window|booth|stand|shop)\b' } },
+]
+
+# 首帧静图里的指点、咀嚼、剪影姿态会干扰开口说话
+[[rewrite]]
+id = "soften_static_pose"
+stage = "speech_framing"
+rules = [
+  { pattern = '\bpointing\s+at\b', replace = "looking attentively at" },
+  { pattern = '\bmid-chew\b', replace = "smiling warmly" },
+  { pattern = '\bsilhouetted\b', replace = "warmly lit on their faces" },
+]
+
+[[rewrite]]
+id = "strip_negative_tokens"
+stage = "speech_framing"
+rules = [
+  { pattern = ',?\s*\bno\s+(?:text|watermark|watermarks|subtitles|logos)\b', replace = "" },
+]
+
+[[rewrite]]
+id = "no_talk_verbs_when_silent"
+stage = "silent_scene"
+rules = [
+  { pattern = '\b(?:chatting|talking|conversing|speaking|gossiping)\b', replace = "interacting" },
+]
+
+# ---------------------------------------------------------------------------
+# 场景锚点：有台词镜头里出现固定道具时，锁定人物位置与运镜。按顺序取第一个命中的。
+#   match        在构图文本上检测
+#   prop_label   写进运镜句的道具称呼
+#   hold_single / hold_group   单人 / 多人时追加的站位句（以空格开头）
+#   gaze_first / gaze_next     可选，覆盖默认视线描述，{{partner}} 为对话对象
+# ---------------------------------------------------------------------------
+
+[[anchor]]
+id = "fixed_table"
+match = '\b(?:counter|table|desk|bench|window|booth|stand|shop)\b'
+prop_label = "the table"
+hold_single = " The character remains at the table throughout the entire shot without drifting out of frame."
+hold_group = " They remain in position around the table throughout the entire shot without drifting out of frame."
+
+# ---------------------------------------------------------------------------
+# 画面媒介：从全片画风前缀推断，写进 H3 的 summary 与 Base 描述，避免「参考图是 3D、提示词却写实拍」。
+# 按顺序取第一个命中的；都不命中用 default。
+# ---------------------------------------------------------------------------
+
+[media]
+default = "live-action"
+
+[[media.rules]]
+id = "stylized_3d"
+match = '\b(?:bjd|porcelain|doll|3d|cgi|rendered|render|pixar|clay)\b|3D|三维'
+label = "stylized 3D-rendered"
+
+[[media.rules]]
+id = "animated"
+match = '\b(?:anime|animated|animation|cartoon|chibi|manga)\b|动画|动漫|卡通'
+label = "animated"
+
+[[media.rules]]
+id = "illustrated"
+match = '\b(?:watercolou?r|illustration|illustrated|ink|painting|painted|picture\s+book|storybook|sketch|gouache)\b|插画|水彩|水墨|绘本'
+label = "illustrated"
+
+# ---------------------------------------------------------------------------
+# 音效通道
+# ---------------------------------------------------------------------------
+
+[audio]
+# H3 视频提示词：Audio 段里去掉否定词（no speech / no music …）
+strip_negations = ',?\s*\bno\s+(?:background\s+)?(?:spoken\s+)?(?:speech|dialogue|voiceover|music|score|vocals)\b'
+# H3 视频提示词：Audio 段里整项去掉的「人声类」环境音（模型会渲染成含糊人声）
+drop_voice_items = '\b(?:chatter|chatting|murmur\w*|mutter\w*|babbl\w*|whisper\w*|conversations?|voices?|crowd\s+(?:talk|noise|chat)\w*|people\s+(?:talk|chat)\w*|talking|shouting|yelling|hawking|vendor\s+calls?|speech|dialogue|singing|humming)\b'
+# LLM 输出入库前：Audio 段里整项去掉的词（与上面的列表历史上分开维护，合并会改变输出，暂保持原样）
+llm_forbidden = '\b(?:no\s+speech|speech|speaking|spoken|dialogues?|dialog|chatter(?:ing)?|murmur(?:s|ing)?|talk(?:s|ing)?|conversation|voices?|narration|voice[- ]?over)\b'
+llm_fallback = "ambient room tone"
+
+# ---------------------------------------------------------------------------
+# 台词时长估算（英文约 2.3~2.6 词/秒，中文约 3.2~3.8 字/秒）
+# ---------------------------------------------------------------------------
+
+[pacing]
+min_sec = 5
+zh_chars_per_sec = 3.4
+# [最多词数, 秒数]，超过最后一档用 en_over_sec
+en_word_steps = [[12, 5], [15, 6], [18, 7]]
+en_over_sec = 8
+multi_turn_min_sec = 6

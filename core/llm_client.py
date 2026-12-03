@@ -10,6 +10,7 @@ import re
 import urllib.error
 import urllib.request
 
+from core.prompt_lib import get_prompts
 from core.prompt_rules import enforce_h3_rules, recommend_duration
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -71,15 +72,9 @@ def _extract_json_obj(text):
     return json.loads(cleaned)
 
 
-H3_IRON_RULES = (
-    "【MiniMax H3 Ref2VA 音画编译铁律（必须逐条遵守）】\n"
-    "1. 参考图优先：已绑定参考图的角色一律用 [Character N] 指代，严禁写与参考图冲突的外貌/发型/服装词；每镜 prompt 必须写明具体背景建筑环境（特写也要写背景，防止参考图底色渗入）。\n"
-    "2. 对话视线：两人互动对白优先写成 `[Character A] -> [Character B]: 台词`，说话人朝向听话人侧脸/半侧脸交流，严禁盯看镜头。\n"
-    "3. 同框无声角色：某角色说话时另一同框角色只做动作不说话（如叮叮叔狂按铜铃），必须把该无声角色的动作明确写进 video_prompt。\n"
-    "4. video_prompt 末尾的 `Audio: ...` 只写纯物理环境音与动作 Foley（如 crisp metallic brass desk bell ringing, courtyard breeze），严禁出现 speech / dialogue / chatter / murmur / no speech。\n"
-    "5. 非街头摊位场景（四合院、室内、律所等）提到煎饼时，英文一律写 `crispy golden Beijing jianbing`，严禁写 crepe / griddle / street stall。\n"
-    "6. 防截断：英文对白约 2.3~2.6 词/秒、中文约 3.2~3.8 字/秒；5 秒镜英文对白 ≤12 词；两人接话或英文 13~18 词时 duration 设为 6 或 7 秒。\n"
-)
+def h3_iron_rules(rule_packs=()):
+    """H3 音画编译铁律文本（prompts/base/llm.toml，规则包可追加条目），返回 (text, {rule_id: 序号})。"""
+    return get_prompts(rule_packs).iron_rules()
 
 
 def _chat_json(messages, temperature=0.6, timeout=120, cfg=None):
@@ -136,17 +131,15 @@ def build_ref_slots(ref_images):
     return slots
 
 
-def describe_ref_slots(ref_slots):
+def describe_ref_slots(ref_slots, rule_packs=()):
+    ps = get_prompts(rule_packs)
+    sl = ps.get("llm.slots")
     lines = []
     for s in ref_slots:
-        extra = []
-        if s.get("has_voice"):
-            extra.append("已绑定原声，可开口")
-        else:
-            extra.append("未绑定原声，尽量不安排台词")
+        extra = [sl["has_voice"] if s.get("has_voice") else sl["no_voice"]]
         if s.get("persona"):
-            extra.append(f"人设口癖：{s['persona']}")
-        lines.append(f"{s['tag']} = {s['name']}（{'；'.join(extra)}）")
+            extra.append(ps.t("llm.slots.persona", persona=s["persona"]))
+        lines.append(ps.t("llm.slots.line", tag=s["tag"], name=s["name"], extra=sl["extra_sep"].join(extra)))
     return "\n".join(lines)
 
 
@@ -164,29 +157,19 @@ def generate_narrations(title, prefix, shots, style="绘本故事", timeout=60):
     if not shots:
         raise ValueError("shots 不能为空")
 
-    shot_lines = []
-    for idx, s in enumerate(shots):
-        dur = s.get("duration") or 4
-        prompt = (s.get("prompt") or "").strip() or "空镜头"
-        shot_lines.append(f"第 {idx + 1} 镜（约 {dur} 秒）：{prompt}")
-
-    system_msg = (
-        "你是一位擅长短视频与绘本叙事的中文分镜编剧。"
-        "请根据提供的故事主题、公共画风与逐镜画面描述，为每一镜撰写一句自然、口语化、有画面感的中文旁白解说词。\n"
-        "要求：\n"
-        "1. 严格按顺序输出与输入分镜数量完全一致的数组；\n"
-        "2. 每镜解说词贴合对应秒数节奏（3~5 秒大约 10~24 个汉字），避免长难句；\n"
-        "3. 全片连贯有起承转合，不要在解说词正文里写“第一镜”“旁白：”等编号或舞台指示；\n"
-        "4. 只输出严格 JSON 对象，格式为：{\"narrations\": [\"第1镜解说\", \"第2镜解说\", ...]}。"
+    ps = get_prompts()
+    nr = ps.get("llm.narration")
+    shot_lines = [
+        ps.t("llm.narration.shot_line", n=idx + 1, duration=s.get("duration") or 4,
+             prompt=(s.get("prompt") or "").strip() or nr["empty_shot"])
+        for idx, s in enumerate(shots)
+    ]
+    system_msg = ps.t("llm.narration.system")
+    user_msg = ps.t(
+        "llm.narration.user",
+        title=title or nr["default_title"], style=style or nr["default_style"],
+        prefix=prefix or nr["no_prefix"], count=len(shots), shots="\n".join(shot_lines),
     )
-
-    user_msg = (
-        f"项目名称：{title or '未命名故事'}\n"
-        f"旁白风格：{style or '绘本故事'}\n"
-        f"公共画风与主角设定：{prefix or '无'}\n\n"
-        f"分镜列表（共 {len(shots)} 镜）：\n" + "\n".join(shot_lines)
-    )
-
     payload = {
         "model": cfg["model"],
         "messages": [
@@ -299,6 +282,7 @@ def generate_storyboard(
     ref_images=None,
     dialogue_mode="narration",
     timeout=120,
+    rule_packs=(),
 ):
     """
     根据用户一句话故事创意，调用大模型一次性生成完整分镜剧本：
@@ -306,6 +290,8 @@ def generate_storyboard(
     当提供 ref_images 时自动启用「参考图优先（Reference-First）」模式：
     不在提示词中捏造人物外貌与穿搭，仅用 [Character 1] / [Character 2] 绑定空间站位与非对称动态姿态。
     """
+    ps = get_prompts(rule_packs)
+    sb = ps.get("llm.storyboard")
     cfg = get_llm_config()
     if not cfg["api_key"]:
         raise RuntimeError(
@@ -325,124 +311,59 @@ def generate_storyboard(
 
     ref_slots = build_ref_slots(ref_images)
 
-    narration_len_hint = (
-        f"每镜约 {max(12, min(42, per_shot * 3))} 个汉字左右，贴合约 {per_shot} 秒阅读节奏"
-        if target_dur > 0
-        else ("12~28个汉字，贴合5秒视频节奏" if norm_mode == "video" else "10~26个汉字，贴合3~5秒阅读节奏")
-    )
-
-    if norm_dlg_mode == "dialogue_en":
-        dlg_field_spec = (
-            '      "dialogue": "该镜角色说出的地道英文原声台词（格式严格为 `[Character 1]: 英文台词` 或两人短促一问一答 `[Character 1]: 短句 | [Character 2]: 短句`；若某镜纯动作无台词可填 \\"\\"；单镜总词数严格控制在 6~15 个英文单词内，确保 5 秒内从容说完不断句）",\n'
-            '      "narration": "与上方英文台词精准对应的地道中文译文字幕（若单镜两人对话可用 `老白：… / 小粉：…` 区分；纯动作无台词镜可留空或写简短环境字幕）",\n'
-        )
-        dlg_rules = (
-            "【角色英文原声对白 + 中文字幕模式要求】\n"
-            "1. 本片不使用画外音解说，全部采用剧中人物开口说英文原声台词（贴合角色原本性格口癖，例如老白严谨冷幽默、小粉美式街头口语 Yo Mr. White 等）！\n"
-            "2. 凡是有角色开口说话的镜头，`prompt` 请采用侧面或斜前方的近中景/特写（`Medium waist-up two-shot` / `Medium close-up from a three-quarter side angle`），既让观众能看清人物侧脸/半侧脸的嘴部口型，又保证人物视线自然落在眼前的事物（如摊位食物）或对话同伴身上，严禁打破第四面墙盯看镜头（never look directly at the camera）！\n"
-            "3. 有台词的镜头，必须在 `video_prompt` 中明确写出说话角色的张嘴交流神态与倾听者的闭嘴倾听微表情，且 `Audio:` 中只写纯物理环境音（严禁写 dialogue/speech 或 no speech）；若围绕固定摊位/台面/道具交谈，人物必须停步驻足在摊位旁（`standing right beside the stall`），运镜选 `static` 或 `zoom_in`，严禁边说边往前走过头把摊位甩在身后！\n"
-            "4. 单镜 5 秒时长有限，优先一镜一人说一句核心台词（6~12 个英文单词），最多两人极短促接话（合计不超过 14 个词），确保从容说完不断句。\n"
-        )
-    elif norm_dlg_mode == "dialogue_zh":
-        dlg_field_spec = (
-            '      "dialogue": "该镜角色开口说出的自然中文口语台词（格式严格为 `[Character 1]: 中文台词` 或 `[Character 2]: 中文台词`；单镜控制在 8~20 个汉字以内，贴合 5 秒说话语速；纯动作镜可填 \\"\\"）",\n'
-            '      "narration": "烧录在画面底部的对应中文字幕文案（与台词内容一致，不含 [Character N] 占位符）",\n'
-        )
-        dlg_rules = (
-            "【角色中文原声对白模式要求】\n"
-            "1. 本片采用角色亲自开口说中文对白，台词要符合角色性格与烟火气口语，优先一镜一人说 8~18 字以内；\n"
-            "2. 凡是有台词的镜头，`prompt` 请采用侧面或斜前方的 `Medium waist-up shot` 或 `Medium close-up` 构图以便看清侧脸口型，人物视线自然看向前方事物或同伴（严禁盯看镜头）；`Audio:` 中只写纯物理环境音效。\n"
-        )
+    if target_dur > 0:
+        narration_len_hint = ps.t("llm.storyboard.narration_len.target",
+                                  chars=max(12, min(42, per_shot * 3)), per_shot=per_shot)
     else:
-        dlg_field_spec = (
-            '      "dialogue": "",\n'
-            f'      "narration": "对应的中文口语化旁白解说词（{narration_len_hint}，不要出现第几镜或括号舞台提示）",\n'
-        )
-        dlg_rules = ""
+        narration_len_hint = ps.t(f"llm.storyboard.narration_len.{'video' if norm_mode == 'video' else 'storyboard'}")
 
+    dlg_field_spec = ps.t(f"llm.storyboard.field_spec.{norm_dlg_mode}", narration_len=narration_len_hint)
+    dlg_rules = ps.t(f"llm.storyboard.dialogue_rules.{norm_dlg_mode}")
+
+    rr = ps.get("llm.storyboard.ref_rules")
     if ref_slots:
-        slot_desc = "；".join(
-            f'{s["tag"]} 对应「{s["name"]}」{"（已绑定原声）" if s["has_voice"] else ""}'
+        slot_desc = rr["slot_desc_sep"].join(
+            ps.t("llm.storyboard.ref_rules.slot_desc_item", tag=s["tag"], name=s["name"],
+                 voice=rr["slot_desc_voice"] if s["has_voice"] else "")
             for s in ref_slots
         )
-        ref_rules = (
-            "【参考图优先（Reference-First）铁律 —— 极其重要！】\n"
-            f"当前项目已挂载 {len(ref_slots)} 张角色参考图：{slot_desc}。\n"
-            "1. 角色外貌、发型、五官、年龄、族裔和服装 100% 由参考图决定！`prefix` 只允许写纯视觉媒介、镜头质感、色调与光影（如 Cinematic live-action 35mm film look, warm morning sunlight, shallow depth of field, subtle film grain, no text），严禁在 `prefix` 或 `prompt` 里编造任何主角发型、胡子、眼镜、衣服（如 hoodie/jacket）等外貌词，避免与参考图冲突！\n"
-            "2. 在每镜英文 `prompt`、`video_prompt` 与 `dialogue` 说话人标记中，提到上述参考角色时必须统一使用占位符 `[Character 1]`、`[Character 2]`（对应上方编号），并在多人或含路人/摊主的镜头里明确标注具体背景环境与左右方位（即使是特写镜头也要写明如 `blurred Beijing hutong gray brick wall in background`，严禁留白导致参考图原背景渗入！）；\n"
-            "3. 严禁生成呆板站桩姿！绝对禁止写 `hands in pockets`、`standing side by side facing camera`；每镜 `prompt` 必须描写正在发生中的非对称自然动作与生动表情。\n"
-            "4. 中文 `narration` 字幕里请自然使用角色的中文名字，绝对不要出现 `[Character 1]`。\n"
-            "5. 角色人设与口癖（台词必须贴合；人设写明不开口的角色绝不安排台词，只写动作）：\n"
-            f"{describe_ref_slots(ref_slots)}\n"
-        )
+        ref_rules = ps.t("llm.storyboard.ref_rules.with_refs", ref_count=len(ref_slots), slot_desc=slot_desc,
+                         slot_details=describe_ref_slots(ref_slots, rule_packs))
     else:
-        ref_rules = (
-            "【人物动作与一致性要求】\n"
-            "1. `prefix` 锁死全片统一画风、色调与核心主角外观设定，末尾带 no text；\n"
-            "2. 严禁生成呆板罚站构图！避免写 `hands in pockets` 或呆看镜头；每镜 `prompt` 都要处于生动的动作进行态（mid-action pose）与自然眼神交互；\n"
-            "3. 如果下方画风参考中包含与当前创意无关的旧动物/旧角色，必须彻底忽略旧角色，只保留绘画媒介与色调质感。\n"
-        )
+        ref_rules = ps.t("llm.storyboard.ref_rules.without_refs")
 
-    audio_suffix_hint = (
-        "no background music"
-        if norm_dlg_mode != "narration"
-        else "no speech, no music"
-    )
-    system_msg = (
-        "你是一位精通 AI 角色参考生图（FLUX Kontext）与音画口型视频导演（MiniMax H3 / 万相 2.6）的资深分镜总监。\n"
-        "请根据用户的创意主题，设计一套叙事连贯、姿态生动、动作错峰不僵硬的分镜脚本，并严格以 JSON 对象返回。\n"
-        "输出格式：\n"
-        "{\n"
-        '  "title": "简短吸引人的中文项目标题（4~12字）",\n'
-        '  "prefix": "英文全片纯画风/镜头光影基调前缀，末尾带 no text, no watermark",\n'
-        '  "negative_prompt": "英文通用负提示词（包含 blurry, low quality, text, watermark, extra limbs, deformed hands, morphing 等）",\n'
-        '  "shots": [\n'
-        "    {\n"
-        '      "scene_zh": "40~90 字生动中文画面描述：景别 + 人物站位 + 正在进行的肢体动作 + 场景环境（给不懂英文的导演看，用角色中文名）",\n'
-        '      "prompt": "英文首帧/场景构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、具体背景建筑环境与光影细节（不要重复 prefix 画风词）",\n'
-        f'      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, {audio_suffix_hint}",\n'
-        f"{dlg_field_spec}"
-        '      "motion": "zoom_in | zoom_out | pan_left | pan_right | static",\n'
-        f'      "duration": {per_shot}\n'
-        "    }\n"
-        "  ]\n"
-        "}\n"
-        f"{ref_rules}"
-        f"{dlg_rules}"
-        f"{H3_IRON_RULES if norm_mode == 'video' or ref_slots else ''}"
-        "通用要求：\n"
-        f"1. `shots` 数组长度必须严格等于 {count}；\n"
-        "2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述；\n"
-        "3. 镜头景别要有起承转合（全景定场 → 中景推进互动 → 近景细节/高潮 → 温暖收尾）；\n"
-        "4. `duration` 为 4 到 8 之间的整数秒数（对白镜头推荐 5 秒）；`motion` 只能从 zoom_in、zoom_out、pan_left、pan_right、static 中选择；\n"
-        "5. 只输出严格合法的 JSON 对象，不要输出任何额外解释。"
+    iron_text, _ = ps.iron_rules()
+    system_msg = ps.t(
+        "llm.storyboard.system",
+        audio_suffix=sb["audio_suffix_dialogue"] if norm_dlg_mode != "narration" else sb["audio_suffix_narration"],
+        field_spec=dlg_field_spec,
+        per_shot=per_shot,
+        ref_rules=ref_rules,
+        dialogue_rules=dlg_rules,
+        iron_rules=iron_text.rstrip("\n") if norm_mode == "video" or ref_slots else "",
+        count=count,
     )
 
     scope_line = (
-        f"目标成片总时长：约 {target_dur} 秒（请编排 {count} 个分镜，使每镜约 {per_shot} 秒、所有镜头总时长接近 {target_dur} 秒）\n"
+        ps.t("llm.storyboard.scope_target", target=target_dur, count=count, per_shot=per_shot)
         if target_dur > 0
-        else f"期望分镜数量：{count} 镜\n"
+        else ps.t("llm.storyboard.scope_count", count=count)
     )
     ref_line = (
-        "已上传角色参考图槽位："
-        + "，".join(f'{s["tag"]}={s["name"]}' for s in ref_slots)
-        + "（请严格用对应 [Character N] 占位符调度角色动作，勿写外貌穿搭词）\n"
+        ps.t("llm.storyboard.ref_line", slots=sb["ref_line_sep"].join(
+            ps.t("llm.storyboard.ref_line_item", tag=s["tag"], name=s["name"]) for s in ref_slots))
         if ref_slots
         else ""
     )
-    dlg_mode_label = {
-        "narration": "画外音旁白解说",
-        "dialogue_en": "角色英文原声对白 + 底部中文字幕",
-        "dialogue_zh": "角色中文原声对白 + 底部中文字幕",
-    }[norm_dlg_mode]
-    user_msg = (
-        f"创意主题：{clean_idea}\n"
-        f"{scope_line}"
-        f"{ref_line}"
-        f"生成模式：{'动态音画短片' if norm_mode == 'video' else '角色锁脸生图 + 动态视频'}\n"
-        f"声音/台词模式：{dlg_mode_label}\n"
-        f"台词/旁白基调：{narration_style or '绘本故事'}\n"
-        f"画风参考（如有）：{style_hint or '请根据主题自动匹配最合适的 35mm 电影实拍、温暖插画或动画画风'}\n"
+    user_msg = ps.t(
+        "llm.storyboard.user",
+        idea=clean_idea,
+        scope_line=scope_line,
+        ref_line=ref_line,
+        mode_label=sb["mode_video"] if norm_mode == "video" else sb["mode_storyboard"],
+        dialogue_mode_label=sb["dialogue_mode_labels"][norm_dlg_mode],
+        narration_style=narration_style or sb["default_narration_style"],
+        style_hint=style_hint or sb["default_style_hint"],
     )
 
     payload = {
@@ -512,7 +433,7 @@ def generate_storyboard(
             "dialogue": dlg_val,
             "scene_zh": scene_zh,
             "duration": dur,
-        }, ref_slots)
+        }, ref_slots, rule_packs)
         shots.append({
             "scene_zh": scene_zh,
             "prompt": fixed["prompt"],
@@ -527,11 +448,7 @@ def generate_storyboard(
     if not shots:
         raise RuntimeError("大模型生成的分镜列表为空")
 
-    default_neg = (
-        "blurry, low quality, text, watermark, signature, extra limbs, deformed hands, bad anatomy, morphing"
-        if ref_slots or norm_mode == "video"
-        else "photorealistic, 3d render, blurry, low quality, distorted anatomy, text, watermark"
-    )
+    default_neg = sb["negative_with_refs"] if ref_slots or norm_mode == "video" else sb["negative_plain"]
     return {
         "storyboard": {
             "title": str(parsed.get("title") or clean_idea[:16]).strip(),
@@ -550,20 +467,15 @@ def suggest_bgm_tags(title="", prefix="", narrations=None, timeout=45):
         raise RuntimeError(
             "未配置 DEEPSEEK_API_KEY（或 LLM_API_KEY），请先在项目根目录 .env 或环境变量中设置"
         )
-    narr_text = "；".join(str(x).strip() for x in (narrations or []) if str(x).strip())[:500]
-    system_msg = (
-        "你是一位影视与绘本配乐总监，负责为 ACE-Step 1.5 AI 音乐生成模型撰写英文风格描述（tags）和建议 BPM。\n"
-        "严格返回 JSON 对象：\n"
-        '{"tags": "英文风格标签与乐器情绪描述（包含 instrumental, no vocals，例如: Warm acoustic guitar, gentle felt piano, soft glockenspiel bells, cozy healing storybook instrumental, no vocals）", "bpm": 92}\n'
-        "要求：\n"
-        "1. tags 必须使用英文，描述乐器、情绪、质感与节奏，并明确适合做视频旁白背景音乐（instrumental, no vocals, gentle, warm 等）；\n"
-        "2. bpm 为 65~135 之间的整数；\n"
-        "3. 只输出合法 JSON 对象。"
-    )
-    user_msg = (
-        f"视频标题：{(title or '').strip() or '温馨短片'}\n"
-        f"画面画风：{(prefix or '').strip()[:240]}\n"
-        f"旁白摘录：{narr_text or '无'}\n"
+    ps = get_prompts()
+    bg = ps.get("llm.bgm")
+    narr_text = bg["narration_sep"].join(str(x).strip() for x in (narrations or []) if str(x).strip())[:500]
+    system_msg = ps.t("llm.bgm.system")
+    user_msg = ps.t(
+        "llm.bgm.user",
+        title=(title or "").strip() or bg["default_title"],
+        prefix=(prefix or "").strip()[:240],
+        narrations=narr_text or bg["no_narrations"],
     )
     payload = {
         "model": cfg["model"],
@@ -624,7 +536,7 @@ def _shot_brief_for_compile(s, idx):
 
 
 def compile_shots_prompts(prefix, ref_images, shots, dialogue_mode="dialogue_en", llm_call=None,
-                          mode="compile", timeout=120):
+                          mode="compile", timeout=120, rule_packs=()):
     """
     增量编译器：把导演手改的中文画面（scene_zh）+ 结构化对白批量编译为 H3 英文 prompt / video_prompt，
     并返回建议秒数。mode="extract_zh" 时反向从旧英文提示词提取中文画面描述（兼容历史项目）。
@@ -636,7 +548,9 @@ def compile_shots_prompts(prefix, ref_images, shots, dialogue_mode="dialogue_en"
         raise ValueError("shots 不能为空")
     if len(clean) > 30:
         raise ValueError("单次最多编译 30 个镜头")
+    ps = get_prompts(rule_packs)
     ref_slots = build_ref_slots(ref_images)
+    slots_text = describe_ref_slots(ref_slots, rule_packs)
     briefs = [_shot_brief_for_compile(s, i) for i, s in enumerate(clean)]
     norm_dm = dialogue_mode if dialogue_mode in ("narration", "dialogue_en", "dialogue_zh") else "dialogue_en"
     model_name = "injected"
@@ -649,15 +563,9 @@ def compile_shots_prompts(prefix, ref_images, shots, dialogue_mode="dialogue_en"
         return parsed
 
     if mode == "extract_zh":
-        system_msg = (
-            "你是影视分镜翻译。请把每镜的英文画面描述（old_prompt / old_video_prompt）改写为 40~90 字的生动中文画面描述 scene_zh，"
-            "包含景别、人物站位、正在进行的肢体动作和场景环境；[Character N] 请换成对应角色中文名。"
-            '只输出 JSON：{"shots":[{"uid":"...","scene_zh":"..."}]}'
-        )
-        user_msg = (
-            f"角色槽位：\n{describe_ref_slots(ref_slots) or '无'}\n\n"
-            f"镜头：{json.dumps(briefs, ensure_ascii=False)}"
-        )
+        system_msg = ps.t("llm.extract_zh.system")
+        user_msg = ps.t("llm.extract_zh.user", slots=slots_text or ps.get("llm.extract_zh.no_slots"),
+                        briefs=json.dumps(briefs, ensure_ascii=False))
         parsed = _call([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}], 0.4)
         items = [x for x in (parsed.get("shots") or []) if isinstance(x, dict)]
         by_uid = {str(x.get("uid")): x for x in items}
@@ -667,29 +575,19 @@ def compile_shots_prompts(prefix, ref_images, shots, dialogue_mode="dialogue_en"
             out.append({"uid": b["uid"], "scene_zh": str(hit.get("scene_zh") or "").strip()})
         return {"shots": out, "model": model_name}
 
-    dlg_rule = {
-        "dialogue_en": "台词模式：英文原声对白。dialogue 输出地道英文（若导演写的是中文台词，请翻译成贴合人设口癖的英文，保留说话人/听话人标记）。",
-        "dialogue_zh": "台词模式：中文原声对白。dialogue 输出自然中文口语（保留说话人/听话人标记）。",
-        "narration": "台词模式：画外旁白，dialogue 一律输出空字符串。",
-    }[norm_dm]
-    system_msg = (
-        "你是 MiniMax H3 Ref2VA 音画提示词编译器。导演只会写中文画面（scene_zh）与对白，"
-        "你负责把它们精准编译成底层英文 prompt（首帧构图）与 video_prompt（分时段动作 + Audio 物理音效）。\n"
-        f"{H3_IRON_RULES}"
-        f"{dlg_rule}\n"
-        "其他要求：\n"
-        "- prompt：景别 + [Character N] 站位 + 进行中的非对称动作与表情 + 具体背景环境与光影，不重复全片画风前缀；\n"
-        "- video_prompt：形如 `[0s-2s] ...; [2s-5s] ...` 的分时段动作，说话人张嘴交流、听者闭嘴倾听微表情，"
-        "同框无声角色写明其动作，末尾 `Audio: ...` 只写物理环境音；\n"
-        "- dialogue：格式 `[Character A] -> [Character B]: text`，多轮用 ` | ` 分隔，无台词输出空字符串；\n"
-        "- recommended_duration：按铁律 6 估算的整数秒（3~10）。\n"
-        '只输出 JSON：{"shots":[{"uid":"...","prompt":"...","video_prompt":"...","dialogue":"...","recommended_duration":5}]}'
+    iron_text, rule_no = ps.iron_rules()
+    system_msg = ps.t(
+        "llm.compile.system",
+        iron_rules=iron_text.rstrip("\n"),
+        dialogue_rule=ps.t(f"llm.compile.dialogue_rules.{norm_dm}"),
+        anti_truncation_no=rule_no.get("anti_truncation", ""),
     )
-    user_msg = (
-        f"全片画风前缀（仅供参考，不要重复写进 prompt）：{prefix or '无'}\n"
-        f"角色槽位：\n{describe_ref_slots(ref_slots) or '无（不要使用 [Character N]）'}\n\n"
-        f"需要编译的镜头（共 {len(briefs)} 镜，old_* 为旧英文提示词仅供参考）：\n"
-        f"{json.dumps(briefs, ensure_ascii=False, indent=1)}"
+    user_msg = ps.t(
+        "llm.compile.user",
+        prefix=prefix or ps.get("llm.compile.no_prefix"),
+        slots=slots_text or ps.get("llm.compile.no_slots"),
+        count=len(briefs),
+        briefs=json.dumps(briefs, ensure_ascii=False, indent=1),
     )
     parsed = _call([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}], 0.45)
     items = [x for x in (parsed.get("shots") or []) if isinstance(x, dict)]
@@ -710,7 +608,7 @@ def compile_shots_prompts(prefix, ref_images, shots, dialogue_mode="dialogue_en"
             "dialogue": dlg,
             "scene_zh": b["scene_zh"],
             "duration": max(llm_rec, int(round(float(b["duration"] or 5)))),
-        }, ref_slots)
+        }, ref_slots, rule_packs)
         out.append({
             "uid": b["uid"],
             "scene_zh": b["scene_zh"],

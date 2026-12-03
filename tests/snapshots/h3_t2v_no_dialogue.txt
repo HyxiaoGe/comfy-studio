@@ -1,4 +1,4 @@
-integrated_multimodal_description: [Shot 1] Live-action, cinematic, The cat stretches slowly. The camera moves with subtle handheld breathing motion at slow speed.
+integrated_multimodal_description: [Shot 1] Illustrated, cinematic, The cat stretches slowly. The camera moves with subtle handheld breathing motion at slow speed.
 
 overall_soundscape: Natural environmental sounds of rain continue gently throughout the scene.
 

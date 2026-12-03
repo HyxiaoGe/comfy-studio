@@ -61,6 +61,8 @@
    - React 19 + Vite + Tailwind CSS v4 + `lucide-react` 图标库，保持现有深色电影工作台视觉风格（`bg-[#090d14]` / `bg-[#0d1320]` / `border-slate-800`）。
 
 ### 3.2 MiniMax H3 Ref2VA 提示词与音画编译铁律
+
+> **2026-12 更新**：以下铁律的文本与正则已迁到 `prompts/`（见 `prompts/README.md`）。第 5 条（`crepe` / 摊位锚点）只属于《胡同煎饼》，已移入规则包 `prompts/packs/hutong_jianbing.toml`，只对启用该规则包的项目生效，代码里不再有 `STALL_GRIDDLE_RE`。
 所有由 `core/llm_client.py` 或 `core/director_agent.py` 生成/改写的底层英文 `prompt`、`video_prompt`、`dialogue` 必须严格满足：
 1. **参考图优先（Reference-First）**：
    - 凡已绑定项目角色参考图（`[Character 1]` .. `[Character 5]`），`prefix` 只写摄影机、胶片、光影与色调；`prompt` 中严禁捏造与参考图冲突的外貌服饰词，一律用 `[Character N]` 指代角色并写明具体背景建筑环境（特写也必须写明背景，防止参考图底色渗入）。

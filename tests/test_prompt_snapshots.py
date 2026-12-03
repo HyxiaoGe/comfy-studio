@@ -53,8 +53,12 @@ REFS_4 = [
 ]
 
 
+# 规则包机制上线前的项目默认启用的规则包：旧用例用它验证输出逐字不变
+LEGACY = ("hutong_jianbing",)
+
+
 def r2v_pipeline(refs, prompt, video_prompt="", dialogue="", motion="static", prefix="",
-                 duration=5.0, dialogue_lang=""):
+                 duration=5.0, dialogue_lang="", packs=LEGACY):
     """复刻 server.new_video_job 中 local_r2v 的调用链。"""
     clean_refs, labels, audio_map = [], [], {}
     for r in refs:
@@ -76,9 +80,18 @@ def r2v_pipeline(refs, prompt, video_prompt="", dialogue="", motion="static", pr
         base_prompt=p, video_prompt=vp, motion=motion, prefix=prefix, has_first_frame=False,
         target_engine="local_r2v", ref_labels=shot_labels, ref_count=len(shot_refs),
         duration=duration, dialogue=dlg, dialogue_lang=dialogue_lang, char_audio_map=shot_aud,
+        rule_packs=packs,
     )
     meta = {"ref_images": shot_refs, "ref_labels": shot_labels, "ref_audios": audio_files}
     return f"{text}\n\n----- meta -----\n{_dump(meta)}"
+
+
+def _packable(fn):
+    """用例默认用 LEGACY 规则包运行；default_* 用例通过 __wrapped__(()) 复用同一输入、不启用规则包。"""
+    def run():
+        return fn(LEGACY)
+    run.__wrapped__ = fn
+    return run
 
 
 FIXED_LLM_CFG = {"api_key": "sk-test", "base_url": "https://llm.invalid", "model": "fake-model"}
@@ -200,22 +213,24 @@ CASES = {
         dialogue="[Character 1] -> [Character 2]: We need to cook. | [Character 2] -> [Character 1]: Yo, Mr. White!",
         motion="pan_left",
     ),
-    "r2v_silent_partner_action": lambda: r2v_pipeline(
+    "r2v_silent_partner_action": _packable(lambda packs: r2v_pipeline(
         REFS_4,
         prompt="Medium shot of [Character 3] and [Character 4] at a wooden table in a Beijing courtyard",
         video_prompt="[Character 4] rings the brass desk bell furiously. "
                      "Audio: crisp metallic brass desk bell ringing, courtyard breeze, murmuring crowd",
         dialogue="[Character 3] -> [Character 4]: What is it Tio?",
         motion="zoom_in",
-    ),
-    "r2v_stall_scene": lambda: r2v_pipeline(
+        packs=packs,
+    )),
+    "r2v_stall_scene": _packable(lambda packs: r2v_pipeline(
         REFS_4[:2],
         prompt="Wide shot from behind of [Character 1] and [Character 2] walking past a street stall "
                "with a sizzling griddle making crepe, pointing at the food",
         video_prompt="Both men walking forward. Audio: sizzling griddle, vendor calls",
         dialogue="[Character 2]: Yo, this smells amazing, man!",
         motion="pan_right",
-    ),
+        packs=packs,
+    )),
     "r2v_no_dialogue": lambda: r2v_pipeline(
         REFS_4[:2],
         prompt="[Character 1] and [Character 2] chatting on a bench in a hutong alley",
@@ -240,28 +255,54 @@ CASES = {
         prompt="A busy night market in Beijing with lanterns",
         motion="pan_left",
     ),
+    # ---- 新项目默认（不启用任何规则包）：摊位锚点、煎饼改写、剧集示例词都不应出现 ----
+    "default_r2v_stall_scene": lambda: CASES["r2v_stall_scene"].__wrapped__(()),
+    "default_r2v_silent_partner_action": lambda: CASES["r2v_silent_partner_action"].__wrapped__(()),
+    "default_r2v_table_walking": lambda: r2v_pipeline(
+        REFS_4[:2],
+        prompt="Medium shot of [Character 1] and [Character 2] walking toward a desk in an office",
+        dialogue="[Character 1] -> [Character 2]: Sign it.", motion="zoom_in", packs=(),
+    ),
+    "legacy_r2v_table_walking": lambda: r2v_pipeline(
+        REFS_4[:2],
+        prompt="Medium shot of [Character 1] and [Character 2] walking toward a desk in an office",
+        dialogue="[Character 1] -> [Character 2]: Sign it.", motion="zoom_in",
+    ),
+    "default_enforce_rules_courtyard_crepe": lambda: _dump(enforce_h3_rules({
+        "prompt": "老白 eats a crepe at a table in a courtyard",
+        "video_prompt": "小粉 flips a crepe on the griddle. Audio: sizzling, dialogue, people chatter",
+        "dialogue": "老白 -> 小粉: This jianbing is the best thing I have eaten in a very long time, Jesse.",
+        "scene_zh": "四合院里老白吃煎饼",
+        "duration": 5,
+    }, llm_client.build_ref_slots(REFS_4[:2]))),
+    "default_llm_storyboard_dialogue_en_refs": lambda: render_messages(*capture_llm(
+        llm_client.generate_storyboard, FAKE_STORYBOARD,
+        idea="霸总在会议室甩出合同", shot_count=2, mode="video",
+        ref_images=REFS_4[:2], dialogue_mode="dialogue_en",
+    )),
+    "default_llm_compile_shots": lambda: _render_compile("compile", packs=()),
     # ---- H3 Base（local_i2v / local_t2v）----
     "h3_i2v_first_frame_dialogue": lambda: build_video_prompt(
         base_prompt="Two friends standing at a noodle stand", video_prompt="",
         motion="zoom_in", has_first_frame=True, target_engine="local_i2v",
-        dialogue="[Character 1]: Let's eat. | [Character 2]: Finally!", ref_count=2,
+        dialogue="[Character 1]: Let's eat. | [Character 2]: Finally!", ref_count=2, rule_packs=LEGACY,
     ),
     "h3_t2v_no_dialogue": lambda: build_video_prompt(
         base_prompt="A cat sleeping on a windowsill", video_prompt="The cat stretches slowly. Audio: rain",
-        motion="", prefix="watercolor picture book style", target_engine="local_t2v",
+        motion="", prefix="watercolor picture book style", target_engine="local_t2v", rule_packs=LEGACY,
     ),
     # ---- 百炼万相 ----
     "bailian_r2v_two_refs": lambda: build_video_prompt(
         base_prompt="", video_prompt="[Character 1] hands a box to [Character 2]",
-        motion="pan_right", target_engine="bailian_r2v", ref_labels=["老白", "小粉"], ref_count=2,
+        motion="pan_right", target_engine="bailian_r2v", ref_labels=["老白", "小粉"], ref_count=2, rule_packs=LEGACY,
     ),
     "bailian_i2v_first_frame": lambda: build_video_prompt(
         base_prompt="A girl standing in a flower field", video_prompt="",
-        motion="static", has_first_frame=True, target_engine="bailian_i2v", dialogue="Hello",
+        motion="static", has_first_frame=True, target_engine="bailian_i2v", dialogue="Hello", rule_packs=LEGACY,
     ),
     "bailian_t2v_prefix": lambda: build_video_prompt(
         base_prompt="A dragon flying over mountains", prefix="Chinese ink painting",
-        motion="zoom_out", target_engine="bailian_t2v",
+        motion="zoom_out", target_engine="bailian_t2v", rule_packs=LEGACY,
     ),
     # ---- 对白规划 / 规则修正 ----
     "plan_dialogue_three_turns": lambda: _dump(plan_h3_shot_dialogue(
@@ -275,28 +316,28 @@ CASES = {
         "dialogue": "老白 -> 小粉: This jianbing is the best thing I have eaten in a very long time, Jesse.",
         "scene_zh": "四合院里老白吃煎饼",
         "duration": 5,
-    }, llm_client.build_ref_slots(REFS_4[:2]))),
+    }, llm_client.build_ref_slots(REFS_4[:2]), rule_packs=LEGACY)),
     "enforce_rules_stall_keeps_griddle": lambda: _dump(enforce_h3_rules({
         "prompt": "Street stall with a sizzling griddle making crepe",
         "video_prompt": "Audio: sizzling griddle",
         "dialogue": "",
         "scene_zh": "胡同口的煎饼摊",
         "duration": 5,
-    }, [])),
+    }, [], rule_packs=LEGACY)),
     # ---- LLM 消息拼装 ----
     "llm_storyboard_narration_no_refs": lambda: render_messages(*capture_llm(
         llm_client.generate_storyboard, FAKE_STORYBOARD,
-        idea="一只猫在厨房偷吃鱼", shot_count=4, visual_style="温暖水彩绘本",
+        idea="一只猫在厨房偷吃鱼", shot_count=4, visual_style="温暖水彩绘本", rule_packs=LEGACY,
     )),
     "llm_storyboard_dialogue_en_refs": lambda: render_messages(*capture_llm(
         llm_client.generate_storyboard, FAKE_STORYBOARD,
         idea="图库在四合院吃煎饼，叮叮叔拼命按铃阻止", shot_count=2, mode="video",
-        ref_images=REFS_4, dialogue_mode="dialogue_en", narration_style="黑色幽默",
+        ref_images=REFS_4, dialogue_mode="dialogue_en", narration_style="黑色幽默", rule_packs=LEGACY,
     )),
     "llm_storyboard_dialogue_zh_duration": lambda: render_messages(*capture_llm(
         llm_client.generate_storyboard, FAKE_STORYBOARD,
         idea="霸总在会议室甩出合同", target_duration=60, mode="video",
-        ref_images=REFS_4[:2], dialogue_mode="dialogue_zh",
+        ref_images=REFS_4[:2], dialogue_mode="dialogue_zh", rule_packs=LEGACY,
     )),
     "llm_narrations": lambda: render_messages(*capture_llm(
         llm_client.generate_narrations, {"narrations": ["一", "二"]},
@@ -329,7 +370,7 @@ CASES = {
 }
 
 
-def _render_compile(mode):
+def _render_compile(mode, packs=LEGACY):
     sent = []
 
     def fake_call(messages):
@@ -348,7 +389,7 @@ def _render_compile(mode):
         "Cinematic 35mm", REFS_4[:2],
         [{"uid": "s1", "sceneZh": "四合院里老白吃煎饼", "dialogue": "老白 -> 小粉: 这是全城最好吃的煎饼",
           "duration": 5, "motion": "zoom_in", "prompt": "old prompt", "videoPrompt": "old vp"}],
-        dialogue_mode="dialogue_en", llm_call=fake_call, mode=mode,
+        dialogue_mode="dialogue_en", llm_call=fake_call, mode=mode, rule_packs=packs,
     )
     return render_messages(sent, result)
 
