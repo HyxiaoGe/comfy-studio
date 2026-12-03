@@ -60,6 +60,37 @@ export function formFromTemplate(t) {
   };
 }
 
+export function actorToForm(a) {
+  return {
+    ...EMPTY_FORM,
+    id: a.id,
+    name: a.name,
+    persona: a.persona,
+    imageFilename: a.imageFilename,
+    imageUrl: a.imageUrl,
+    audioFilename: a.audioFilename,
+    audioUrl: a.audioUrl,
+    audioDuration: a.audioDuration,
+    genre: a.genre,
+    roleType: a.roleType,
+    gender: a.gender,
+    ageGroup: a.ageGroup,
+    appearance: a.appearance,
+    voicePrompt: a.voicePrompt,
+    voiceId: a.voiceId,
+    templateId: a.templateId,
+    artStyle: a.artStyle,
+    imageSource: a.imageSource,
+  };
+}
+
+// 不是 AI 生成的已有演员（影视截帧 / 手动上传，比如美剧同人）：编辑页不显示 AI 生成相关的栏目
+function isNonAiActor(f) {
+  if (!f?.id) return false;
+  const aiMade = String(f.imageSource || '').startsWith('qwen-image') || f.appearance || f.voicePrompt || f.templateId;
+  return !aiMade;
+}
+
 async function postJson(url, body) {
   const r = await fetch(url, {
     method: 'POST',
@@ -166,6 +197,7 @@ function ActorForm({
   defaultArtStyle = 'bjd3d',
   templates = [],
   usedTemplates = new Set(),
+  nav = null,
 }) {
   const { pushToast } = useToast();
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
@@ -176,7 +208,9 @@ function ActorForm({
   };
   const baselineRef = useRef(snapshot(form));
   const isChanged = () => snapshot(form) !== baselineRef.current;
-  const [source, setSource] = useState(aiAvailable ? 'ai' : 'video'); // ai | video | upload
+  const nonAi = isNonAiActor(initial);
+  const [source, setSource] = useState(nonAi ? 'upload' : aiAvailable ? 'ai' : 'video'); // ai | video | upload
+  const [showMedia, setShowMedia] = useState(!nonAi);
   const [candidates, setCandidates] = useState([]);
   const [recent, setRecent] = useState([]);
   const [recentVoices, setRecentVoices] = useState([]);
@@ -479,6 +513,28 @@ function ActorForm({
     onCancel?.();
   };
 
+  const goTo = (fn) => {
+    if (!fn) return;
+    if (isChanged() && !window.confirm(`切换到另一个演员会放弃对「${form.name || '当前演员'}」的修改，确定吗？`)) return;
+    clearDraft();
+    fn();
+  };
+
+  // ← → 切换上一个 / 下一个演员（在输入框、下拉框里保持原有行为）
+  useEffect(() => {
+    if (!nav) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const el = e.target;
+      const tag = (el?.tagName || '').toLowerCase();
+      if (['input', 'textarea', 'select'].includes(tag) || el?.isContentEditable) return;
+      e.preventDefault();
+      goTo(e.key === 'ArrowLeft' ? nav.onPrev : nav.onNext);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const inputCls =
     'w-full rounded-lg border border-slate-700/80 bg-[#090d14] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500';
 
@@ -496,12 +552,36 @@ function ActorForm({
             ← 返回演员库
           </button>
           <span className="text-xs font-semibold text-slate-100">{form.id ? `编辑：${form.name || '演员'}` : '新建演员'}</span>
+          {nav && nav.total > 1 ? (
+            <div className="flex items-center gap-1 text-[11px] text-slate-400">
+              <button
+                type="button"
+                title="上一个演员（←）"
+                onClick={() => goTo(nav.onPrev)}
+                className="rounded-md border border-slate-700 bg-[#111827] hover:bg-slate-800 px-1.5 py-0.5 text-slate-200 cursor-pointer"
+              >
+                ‹
+              </button>
+              <span className="tabular-nums">
+                {nav.index + 1}/{nav.total}
+              </span>
+              <button
+                type="button"
+                title="下一个演员（→）"
+                onClick={() => goTo(nav.onNext)}
+                className="rounded-md border border-slate-700 bg-[#111827] hover:bg-slate-800 px-1.5 py-0.5 text-slate-200 cursor-pointer"
+              >
+                ›
+              </button>
+            </div>
+          ) : null}
         </div>
+        {showMedia ? (
         <div className="flex items-center gap-2">
           <span className="text-[10.5px] text-slate-500">素材来源</span>
           <div role="tablist" className="flex items-center gap-3 border-b border-slate-800">
           {[
-            ...(aiAvailable ? [{ v: 'ai', label: 'AI 生成（推荐）', Icon: Wand2 }] : []),
+            ...(aiAvailable && !nonAi ? [{ v: 'ai', label: 'AI 生成（推荐）', Icon: Wand2 }] : []),
             { v: 'video', label: '从影视片段提取', Icon: Film },
             { v: 'upload', label: '上传图片 + 音频', Icon: Upload },
           ].map(({ v, label, Icon }) => (
@@ -523,6 +603,7 @@ function ActorForm({
           ))}
           </div>
         </div>
+        ) : null}
       </div>
 
       {!form.id && templates.length ? (
@@ -575,6 +656,8 @@ function ActorForm({
         </div>
       ) : null}
 
+      {showMedia ? (
+        <>
       {source === 'ai' ? (
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -947,6 +1030,8 @@ function ActorForm({
           <span className="text-[11px] text-slate-500">秒起</span>
         </div>
       )}
+        </>
+      ) : null}
 
       <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-3">
         <div className="relative aspect-square rounded-lg border border-slate-800 bg-black overflow-hidden flex items-center justify-center">
@@ -1031,6 +1116,15 @@ function ActorForm({
       </div>
 
       <div className="flex items-center justify-end gap-2">
+        {nonAi && !showMedia ? (
+          <button
+            type="button"
+            onClick={() => setShowMedia(true)}
+            className="mr-auto text-[11px] text-slate-500 hover:text-slate-300 cursor-pointer"
+          >
+            更换定妆照或原声
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={handleBack}
@@ -1275,6 +1369,19 @@ export default function AssetLibraryModal({
                 <ActorForm
                   key={formInit.id || formInit._k || 'new'}
                   initial={formInit}
+                  nav={(() => {
+                    if (!formInit.id) return null;
+                    const list = visibleActors.some((x) => x.id === formInit.id) ? visibleActors : actors;
+                    const i = list.findIndex((x) => x.id === formInit.id);
+                    if (i < 0) return null;
+                    const n = list.length;
+                    return {
+                      index: i,
+                      total: n,
+                      onPrev: () => setFormInit(actorToForm(list[(i - 1 + n) % n])),
+                      onNext: () => setFormInit(actorToForm(list[(i + 1) % n])),
+                    };
+                  })()}
                   templates={meta.templates || []}
                   usedTemplates={usedTemplates}
                   aiAvailable={meta.aiAvailable}
@@ -1363,28 +1470,7 @@ export default function AssetLibraryModal({
                     mountedIds.has(a.id) ||
                     Boolean(a.imageFilename && refImages.some((r) => r.filename === a.imageFilename));
                   const full = !mounted && refImages.length >= 5;
-                  const openEdit = () =>
-                    setFormInit({
-                      ...EMPTY_FORM,
-                      id: a.id,
-                      name: a.name,
-                      persona: a.persona,
-                      imageFilename: a.imageFilename,
-                      imageUrl: a.imageUrl,
-                      audioFilename: a.audioFilename,
-                      audioUrl: a.audioUrl,
-                      audioDuration: a.audioDuration,
-                      genre: a.genre,
-                      roleType: a.roleType,
-                      gender: a.gender,
-                      ageGroup: a.ageGroup,
-                      appearance: a.appearance,
-                      voicePrompt: a.voicePrompt,
-                      voiceId: a.voiceId,
-                      templateId: a.templateId,
-                      artStyle: a.artStyle,
-                      imageSource: a.imageSource,
-                    });
+                  const openEdit = () => setFormInit(actorToForm(a));
                   const stop = (fn) => (e) => {
                     e.stopPropagation();
                     fn();
