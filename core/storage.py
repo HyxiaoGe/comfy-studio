@@ -48,6 +48,85 @@ def _clean_rule_packs(val):
     return out
 
 
+# 项目级字段 → 数据库列；shots 单独处理
+PROJECT_FIELD_COLUMNS = {
+    "title": "title",
+    "mode": "mode",
+    "dialogue_mode": "dialogue_mode",
+    "prefix": "prefix",
+    "negative_prompt": "negative_prompt",
+    "seed": "seed",
+    "width": "width",
+    "height": "height",
+    "ref_images": "refs_json",
+    "rule_packs": "rule_packs_json",
+}
+_JSON_FIELDS = {"ref_images", "rule_packs"}
+
+
+def _int_or(val, default):
+    return val if isinstance(val, int) and not isinstance(val, bool) else default
+
+
+def normalize_project_field(key, val):
+    """单个项目级字段的规范化（新建与局部更新共用同一套规则）。"""
+    if key == "title":
+        return (val or "").strip() if isinstance(val, str) and val.strip() else "未命名分镜项目"
+    if key == "mode":
+        return (val or "").strip() if isinstance(val, str) and val.strip() else "storyboard"
+    if key == "dialogue_mode":
+        raw = val.strip() if isinstance(val, str) else ""
+        return raw if raw in ("narration", "dialogue_en", "dialogue_zh") else "narration"
+    if key in ("prefix", "negative_prompt"):
+        return val if isinstance(val, str) else ""
+    if key == "seed":
+        return _int_or(val, 42)
+    if key == "width":
+        return _int_or(val, 1344)
+    if key == "height":
+        return _int_or(val, 768)
+    if key == "ref_images":
+        return val if isinstance(val, list) else []
+    if key == "rule_packs":
+        return _clean_rule_packs(val) or []
+    raise KeyError(key)
+
+
+def diff_project(before, after):
+    """比较同一项目的两个版本，返回 apply_project_changes 可用的改动；没有改动时返回 None。
+
+    分镜按 uid 对齐，只记录值发生变化的字段；after 里缺失的字段视为置空（None）。
+    """
+    fields = {k: after[k] for k in PROJECT_FIELD_COLUMNS if k in after and after.get(k) != before.get(k)}
+    b_shots = {s.get("uid"): s for s in before.get("shots") or [] if isinstance(s, dict)}
+    a_list = [s for s in after.get("shots") or [] if isinstance(s, dict) and s.get("uid")]
+    upsert = []
+    for s in a_list:
+        old = b_shots.get(s["uid"])
+        if old is None:
+            upsert.append(dict(s))
+            continue
+        changed = {k: s.get(k) for k in set(s) | set(old) if k != "uid" and s.get(k) != old.get(k)}
+        if changed:
+            upsert.append({"uid": s["uid"], **changed})
+    a_uids = [s["uid"] for s in a_list]
+    a_set = set(a_uids)
+    delete = [u for u in b_shots if u not in a_set]
+    # 服务端默认结果：保留的旧分镜按原顺序，新分镜追加到末尾；只有实际顺序与之不同时才需要 order
+    default_order = [u for u in b_shots if u in a_set] + [u for u in a_uids if u not in b_shots]
+    order = a_uids if a_uids != default_order else None
+    shots = {}
+    if upsert:
+        shots["upsert"] = upsert
+    if delete:
+        shots["delete"] = delete
+    if order is not None:
+        shots["order"] = order
+    if not fields and not shots:
+        return None
+    return {"fields": fields, "shots": shots}
+
+
 class StudioStorage:
     """线程安全的单文件 SQLite 存储层（WAL 模式）。"""
 
@@ -266,23 +345,16 @@ class StudioStorage:
     def upsert_project(self, data):
         now = time.time()
         pid = (data.get("id") or "").strip() or f"proj_{uuid.uuid4().hex[:10]}"
-        title = (data.get("title") or "").strip() or "未命名分镜项目"
-        mode = (data.get("mode") or "storyboard").strip() or "storyboard"
-        raw_dm = (data.get("dialogue_mode") or "narration").strip()
-        dialogue_mode = raw_dm if raw_dm in ("narration", "dialogue_en", "dialogue_zh") else "narration"
-        prefix = data.get("prefix") if isinstance(data.get("prefix"), str) else ""
-        negative = data.get("negative_prompt") if isinstance(data.get("negative_prompt"), str) else ""
-        seed = data.get("seed")
-        if not isinstance(seed, int) or isinstance(seed, bool):
-            seed = 42
-        width = data.get("width")
-        if not isinstance(width, int) or isinstance(width, bool):
-            width = 1344
-        height = data.get("height")
-        if not isinstance(height, int) or isinstance(height, bool):
-            height = 768
+        title = normalize_project_field("title", data.get("title"))
+        mode = normalize_project_field("mode", data.get("mode"))
+        dialogue_mode = normalize_project_field("dialogue_mode", data.get("dialogue_mode"))
+        prefix = normalize_project_field("prefix", data.get("prefix"))
+        negative = normalize_project_field("negative_prompt", data.get("negative_prompt"))
+        seed = normalize_project_field("seed", data.get("seed"))
+        width = normalize_project_field("width", data.get("width"))
+        height = normalize_project_field("height", data.get("height"))
         shots = data.get("shots") if isinstance(data.get("shots"), list) else []
-        ref_images = data.get("ref_images") if isinstance(data.get("ref_images"), list) else []
+        ref_images = normalize_project_field("ref_images", data.get("ref_images"))
         rule_packs = _clean_rule_packs(data.get("rule_packs"))
 
         with self._lock:
@@ -381,6 +453,64 @@ class StudioStorage:
             cur = self._conn.execute("DELETE FROM projects WHERE id = ?", (pid,))
             self._conn.commit()
             return cur.rowcount > 0
+
+    def apply_project_changes(self, pid, changes):
+        """在一把锁内原子地应用局部改动，返回更新后的项目；项目不存在时返回 None。
+
+        changes = {
+            "fields": {"title": ..., "ref_images": [...], ...},        # 只写出现的项目级字段
+            "shots": {
+                "upsert": [{"uid": "...", "<field>": value, ...}],     # 已有分镜只改出现的字段，新 uid 追加到末尾
+                "delete": ["uid", ...],
+                "order": ["uid", ...],                                  # 可选；未列出的分镜（如别处刚新增的）排在最后
+            },
+        }
+        与整份覆盖的 upsert_project 不同，这里不会碰没有出现在 changes 里的字段，
+        因此前端、导演 Agent 与后台任务可以同时写同一个项目而不互相覆盖。
+        """
+        fields = (changes or {}).get("fields") or {}
+        shot_ops = (changes or {}).get("shots") or {}
+        unknown = set(fields) - set(PROJECT_FIELD_COLUMNS)
+        if unknown:
+            raise ValueError(f"不支持修改的项目字段：{'、'.join(sorted(unknown))}")
+        now = time.time()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
+            if row is None:
+                return None
+            sets, params = [], []
+            for key, val in fields.items():
+                norm = normalize_project_field(key, val)
+                sets.append(f"{PROJECT_FIELD_COLUMNS[key]} = ?")
+                params.append(_json_dumps(norm) if key in _JSON_FIELDS else norm)
+            if shot_ops:
+                shots = [x for x in _json_loads(row["shots_json"], []) if isinstance(x, dict)]
+                by_uid = {x.get("uid"): x for x in shots}
+                deleted = {u for u in shot_ops.get("delete") or [] if isinstance(u, str)}
+                for item in shot_ops.get("upsert") or []:
+                    uid = item.get("uid") if isinstance(item, dict) else None
+                    if not isinstance(uid, str) or not uid or uid in deleted:
+                        continue
+                    if uid in by_uid:
+                        by_uid[uid].update({k: v for k, v in item.items() if k != "uid"})
+                    else:
+                        new_shot = dict(item)
+                        shots.append(new_shot)
+                        by_uid[uid] = new_shot
+                shots = [x for x in shots if x.get("uid") not in deleted]
+                order = shot_ops.get("order")
+                if isinstance(order, list):
+                    pos = {u: i for i, u in enumerate(order) if isinstance(u, str)}
+                    shots.sort(key=lambda x: pos.get(x.get("uid"), len(pos)))  # sort 稳定：未列出的保持原相对顺序
+                sets.append("shots_json = ?")
+                params.append(_json_dumps(shots))
+            if sets:
+                sets.append("updated_at = ?")
+                params.append(now)
+                self._conn.execute(f"UPDATE projects SET {', '.join(sets)} WHERE id = ?", (*params, pid))
+                self._conn.commit()
+                row = self._conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
+        return self._row_to_project(row)
 
     def patch_project_shot(self, pid, shot_uid, fields):
         """在服务端线程安全地回写单个分镜的生成产物，避免浏览器刷新或后台断开导致进度丢失。"""

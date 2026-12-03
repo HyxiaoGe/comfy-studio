@@ -464,6 +464,36 @@ class P3PromptCompiler(unittest.TestCase):
         self.assertIn("street stall", legacy_stall["prompt"])
         self.assertEqual(legacy_stall["video_prompt"], "Audio: sizzling")
 
+    def test_01b_patch_project_partial_update(self):
+        code, p = http("POST", "/api/projects", body={
+            "title": "并发测试", "prefix": "35mm",
+            "shots": [{"uid": "s1", "prompt": "a", "sceneZh": ""}, {"uid": "s2", "prompt": "b", "videoFilename": ""}],
+        })
+        pid = p["project"]["id"]
+        # 后台任务（或另一个标签页）先写了 s2 的视频
+        code, _ = http("PATCH", f"/api/projects/{pid}", body={"shots": {"upsert": [{"uid": "s2", "videoFilename": "v2.mp4"}]}})
+        self.assertEqual(code, 200)
+        # 拿着旧数据的浏览器只提交自己改的 s1，不会冲掉 s2 的视频
+        code, res = http("PATCH", f"/api/projects/{pid}", body={
+            "fields": {"title": "并发测试·改"},
+            "shots": {"upsert": [{"uid": "s1", "sceneZh": "老白抬头"}, {"uid": "s3", "prompt": "c"}], "order": ["s3", "s1", "s2"]},
+        })
+        self.assertEqual(code, 200, res)
+        pj = res["project"]
+        self.assertEqual(pj["title"], "并发测试·改")
+        self.assertEqual(pj["prefix"], "35mm")
+        self.assertEqual([s["uid"] for s in pj["shots"]], ["s3", "s1", "s2"])
+        self.assertEqual(pj["shots"][1]["sceneZh"], "老白抬头")
+        self.assertEqual(pj["shots"][2]["videoFilename"], "v2.mp4")
+        code, res = http("PATCH", f"/api/projects/{pid}", body={"shots": {"delete": ["s3"]}})
+        self.assertEqual([s["uid"] for s in res["project"]["shots"]], ["s1", "s2"])
+        self.assertEqual(http("PATCH", "/api/projects/proj_none", body={"fields": {"title": "x"}})[0], 404)
+        self.assertEqual(http("PATCH", f"/api/projects/{pid}", body={"fields": {"shots": []}})[0], 400)
+        self.assertEqual(http("PATCH", f"/api/projects/{pid}", body={"shots": {"upsert": {}}})[0], 400)
+        self.assertEqual(http("PATCH", f"/api/projects/{pid}", body={"fields": {"rule_packs": ["nope"]}})[0], 400)
+        code, res = http("PATCH", f"/api/projects/{pid}", body={"fields": {"rule_packs": ["hutong_jianbing"]}})
+        self.assertEqual(res["project"]["rule_packs"], ["hutong_jianbing"])
+
     def test_02_legacy_project_loads(self):
         code, p = http("POST", "/api/projects", body={
             "title": "第1集（旧）", "dialogue_mode": "dialogue_en",

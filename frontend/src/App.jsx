@@ -13,6 +13,7 @@ import {
   STYLE_CHIPS,
 } from './data/presets';
 import { useToast } from './components/ui/ToastProvider';
+import { diffPayload, toPayload } from './data/projectSync';
 import TopBar from './components/TopBar';
 import StudioStepper from './components/StudioStepper';
 import HomePage from './components/HomePage';
@@ -230,64 +231,49 @@ export default function App() {
     [nextUid]
   );
 
+  // 服务端最后确认过的项目（toPayload 形状）。保存时只提交相对它的改动，
+  // 不会把后台任务 / 导演 Agent 刚写入、而本地还没拿到的字段用旧值覆盖回去。
+  const syncedRef = useRef(null);
+
   const saveProjectNow = useCallback(async (overrideState = null) => {
     clearTimeout(saveTimerRef.current);
     setSaveState('saving');
     const cur = overrideState || stateRef.current;
-    const asp = ASPECT_RATIOS.find((a) => a.value === cur.aspectValue) || ASPECT_RATIOS[0];
-    const payload = {
-      id: cur.projectId || '',
-      title: (cur.title || '').trim() || '未命名分镜项目',
-      mode: cur.mode || 'storyboard',
-      dialogue_mode: cur.dialogueMode || 'narration',
-      prefix: cur.prefix || '',
-      negative_prompt: cur.negativePrompt || '',
-      seed: Number.isFinite(cur.seed) ? cur.seed : 42,
-      width: asp.width,
-      height: asp.height,
-      ref_images: cur.refImages || [],
-      shots: (cur.shots || []).map((s) => ({
-        uid: s.uid,
-        prompt: s.prompt,
-        videoPrompt: s.videoPrompt || '',
-        dialogue: s.dialogue || '',
-        dialogueLang: s.dialogueLang || '',
-        narration: s.narration || '',
-        ttsFilename: s.ttsFilename || '',
-        ttsDuration: s.ttsDuration || 0,
-        motion: s.motion,
-        duration: s.duration,
-        filename: s.filename || '',
-        imgVer: s.imgVer || 0,
-        seed: s.seed ?? null,
-        status: s.filename ? 'ready' : s.status === 'error' ? 'error' : 'idle',
-        error: s.error || '',
-        videoFilename: s.videoFilename || '',
-        videoVer: s.videoVer || 0,
-        videoDuration: s.videoDuration || 0,
-        videoHasAudio: Boolean(s.videoHasAudio),
-        videoSeed: s.videoSeed ?? null,
-        videoMode: s.videoMode || '',
-        useVideo: Boolean(s.videoFilename && (s.useVideo !== false || !s.filename)),
-        videoStatus: s.videoFilename ? 'ready' : s.videoStatus === 'error' ? 'error' : 'idle',
-        videoError: s.videoError || '',
-        sceneZh: s.sceneZh || '',
-        promptDirty: Boolean(s.promptDirty),
-        ...(s.sfxMix ? { sfxMix: s.sfxMix } : {}),
-      })),
-    };
+    const payload = toPayload(cur);
+    const base = syncedRef.current;
     try {
-      const r = await fetch('/api/projects', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await r.json();
-      if (r.ok && data.project) {
-        setProjectId(data.project.id);
-        stateRef.current.projectId = data.project.id;
+      let project;
+      if (payload.id && base && base.id === payload.id) {
+        const body = diffPayload(base, payload);
+        if (!body) {
+          setSaveState('saved');
+          return { id: payload.id };
+        }
+        const r = await fetch(`/api/projects/${encodeURIComponent(payload.id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await r.json();
+        project = r.ok ? data.project : null;
+      } else {
+        // 新建项目（或还没有基准时）：整份提交
+        const r = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await r.json();
+        project = r.ok ? data.project : null;
+      }
+      if (project) {
+        // 基准取「本次提交的内容」而不是服务端返回值：服务端返回里可能带着本地还没有的新结果，
+        // 拿它当基准会让下一次差异把本地旧值当成改动提交上去
+        syncedRef.current = { ...payload, id: project.id };
+        setProjectId(project.id);
+        stateRef.current.projectId = project.id;
         setSaveState('saved');
-        return data.project;
+        return project;
       }
       setSaveState('error');
     } catch {
@@ -412,6 +398,19 @@ export default function App() {
       };
     });
     setShots(hydrated);
+    // 保存基准：用补完默认值之后的数据生成，避免首次保存把这些默认值误判为改动
+    syncedRef.current = toPayload({
+      projectId: proj.id,
+      title: proj.title,
+      mode: proj.mode,
+      dialogueMode: proj.dialogue_mode,
+      prefix: proj.prefix,
+      negativePrompt: proj.negative_prompt,
+      seed: typeof proj.seed === 'number' ? proj.seed : 42,
+      aspectValue: `${proj.width || 1344}x${proj.height || 768}`,
+      refImages: loadedRefs,
+      shots: hydrated,
+    });
     const inferredDm =
       proj.dialogue_mode && proj.dialogue_mode !== 'narration'
         ? proj.dialogue_mode
@@ -2189,10 +2188,11 @@ export default function App() {
   const handleAgentProjectUpdated = useCallback(async () => {
     const pid = stateRef.current.projectId;
     if (!pid) return;
-    clearTimeout(saveTimerRef.current); // 丢弃待执行的自动保存，避免覆盖 Agent 在服务端的改动
+    // 先提交本地还没保存的改动：只发差异，不会覆盖 Agent 在服务端改过的字段；然后拉取最新项目
+    await saveProjectNow();
     await openProjectById(pid, activeStep, { updateHistory: false, skipComposeRestore: true, silent: true });
     fetchAssets();
-  }, [activeStep, fetchAssets, openProjectById]);
+  }, [activeStep, fetchAssets, openProjectById, saveProjectNow]);
 
   const handleAgentJobStarted = useCallback(
     (jobId, uids) => {

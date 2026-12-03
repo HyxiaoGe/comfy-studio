@@ -7,7 +7,7 @@ from studio import config
 from studio.common import ApiError
 from studio.jobs import create_compose_job_from_payload, public_compose_job
 from studio.state import compose_jobs, compose_lock, get_store
-from studio.http_base import delete, get, post
+from studio.http_base import delete, get, patch, post
 
 
 class ProjectRoutes:
@@ -77,16 +77,57 @@ class ProjectRoutes:
         if not isinstance(data, dict):
             self._json({"error": "项目数据必须是 JSON 对象"}, 400)
             return
-        if "rule_packs" in data:
-            if not isinstance(data["rule_packs"], list):
-                self._json({"error": "rule_packs 必须是规则包 id 数组"}, 400)
-                return
-            try:
-                data["rule_packs"] = list(normalize_packs(data["rule_packs"]))
-            except PromptError as e:
-                self._json({"error": str(e)}, 400)
-                return
+        if not self._validate_rule_packs(data):
+            return
         proj = get_store().upsert_project(data)
+        self._json({"project": proj})
+
+    def _validate_rule_packs(self, fields):
+        """校验并规范化 fields["rule_packs"]（如有）；不合法时写 400 响应并返回 False。"""
+        if "rule_packs" not in fields:
+            return True
+        if not isinstance(fields["rule_packs"], list):
+            self._json({"error": "rule_packs 必须是规则包 id 数组"}, 400)
+            return False
+        try:
+            fields["rule_packs"] = list(normalize_packs(fields["rule_packs"]))
+        except PromptError as e:
+            self._json({"error": str(e)}, 400)
+            return False
+        return True
+
+    @patch("/api/projects/", prefix=True)
+    def _patch_project(self, pid):
+        """局部更新：只写请求里出现的字段与分镜，不覆盖其他人（后台任务 / 导演 Agent）刚写入的内容。
+
+        请求体：{"fields": {...项目级字段}, "shots": {"upsert": [...], "delete": [...], "order": [...]}}
+        """
+        data, err = self._read_json_body()
+        if err:
+            self._json({"error": err}, 400)
+            return
+        if not isinstance(data, dict):
+            self._json({"error": "请求体必须是 JSON 对象"}, 400)
+            return
+        fields = data.get("fields") or {}
+        shots = data.get("shots") or {}
+        if not isinstance(fields, dict) or not isinstance(shots, dict):
+            self._json({"error": "fields 与 shots 必须是 JSON 对象"}, 400)
+            return
+        for key in ("upsert", "delete", "order"):
+            if key in shots and not isinstance(shots[key], list):
+                self._json({"error": f"shots.{key} 必须是数组"}, 400)
+                return
+        if not self._validate_rule_packs(fields):
+            return
+        try:
+            proj = get_store().apply_project_changes(pid, {"fields": fields, "shots": shots})
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        if proj is None:
+            self._json({"error": "找不到该项目"}, 404)
+            return
         self._json({"project": proj})
 
     @post("/api/compose")

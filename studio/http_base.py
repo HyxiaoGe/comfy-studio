@@ -3,7 +3,7 @@
 """HTTP 基础设施：路由装饰器、分发、JSON / 文件响应、前端单页应用兜底。
 
 路由写法（见 studio/routes/*.py）：
-    @get("/api/health")                         精确匹配，方法无参数
+    @get("/api/health")                         精确匹配，方法无参数（另有 @post / @patch / @delete）
     @get("/api/status/", prefix=True)           前缀匹配，方法接收 rest（前缀之后的部分）
 同一路径先查精确路由，再按最长前缀匹配；GET 都没命中时尝试前端静态文件与单页应用路由。
 """
@@ -34,6 +34,7 @@ def route(method, path, prefix=False):
 get = functools.partial(route, "GET")
 post = functools.partial(route, "POST")
 delete = functools.partial(route, "DELETE")
+patch = functools.partial(route, "PATCH")
 
 
 class BaseHandler(BaseHTTPRequestHandler):
@@ -77,6 +78,9 @@ class BaseHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):  # noqa: N802
         self._dispatch("DELETE")
+
+    def do_PATCH(self):  # noqa: N802
+        self._dispatch("PATCH")
 
     def _serve_frontend_fallback(self, path):
         """前端构建产物（web/dist）里的静态文件；其余无扩展名路径交给单页应用路由。"""

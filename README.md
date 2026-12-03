@@ -63,7 +63,8 @@ npm --prefix frontend ci && npm --prefix frontend run build
 ```bash
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pyflakes server.py studio/
-.venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots   # 秒级
+.venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots tests.test_project_sync   # 秒级
+node tests/project_sync.mjs && node tests/dialogue_roundtrip.mjs                  # 前端纯函数
 .venv/bin/python -m tests.smoke_v2      # 后端冒烟：在临时目录启动隔离服务，约 15 秒
 ```
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """导演 Agent 的服务端上下文（把 Agent 工具调用落到存储、任务队列与算力管理器）。"""
+import copy
 import threading
 import time
 
@@ -9,6 +10,7 @@ from core.ffmpeg_composer import SUPPORTED_TRANSITIONS, has_ffmpeg
 from core.image_runner import DEFAULT_SEED
 from core.llm_client import generate_storyboard
 from core.prompt_rules import enforce_h3_rules
+from core.storage import diff_project
 from studio import state
 from studio.assets import mix_shot_sfx, public_actor, public_sfx
 from studio.common import ApiError
@@ -27,11 +29,27 @@ from studio.state import cached_caps_for_current, get_comfy_caps, get_store, job
 class AgentContext:
     """导演 Agent 的服务端依赖注入：所有副作用都复用现有管线函数。"""
 
+    def __init__(self):
+        # 每个工具读到的项目快照。保存时只写「相对快照改了什么」：Agent 等大模型编译的这几秒里，
+        # 后台任务可能刚回写了某镜的视频，整份覆盖会把它冲掉。
+        self._loaded = {}
+
     def get_project(self, pid):
-        return get_store().get_project(pid)
+        proj = get_store().get_project(pid)
+        if proj is not None:
+            self._loaded[pid] = copy.deepcopy(proj)
+        return proj
 
     def save_project(self, proj):
-        return get_store().upsert_project(proj)
+        pid = proj.get("id")
+        base = self._loaded.get(pid)
+        if base is None:
+            return get_store().upsert_project(proj)
+        changes = diff_project(base, proj)
+        saved = get_store().apply_project_changes(pid, changes) if changes else get_store().get_project(pid)
+        if saved is not None:
+            self._loaded[pid] = copy.deepcopy(saved)
+        return saved
 
     def list_actors(self):
         return [public_actor(a) for a in get_store().list_actors()]

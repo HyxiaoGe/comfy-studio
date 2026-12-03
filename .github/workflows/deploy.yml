@@ -19,7 +19,9 @@ jobs:
           .venv/bin/pip install --quiet --disable-pip-version-check -r requirements-dev.txt
           .venv/bin/python -m py_compile server.py core/*.py studio/*.py studio/routes/*.py
           .venv/bin/python -m pyflakes server.py studio/
-          .venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots
+          .venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots tests.test_project_sync
+          node tests/project_sync.mjs
+          node tests/dialogue_roundtrip.mjs
       - name: Pull & build on dev server
         run: |
           set -euo pipefail
