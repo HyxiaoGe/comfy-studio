@@ -204,6 +204,14 @@ function ActorForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.templateId, showAllRecent]);
 
+  // 从演员卡片进入编辑时，自动试听一遍已绑定的原声（只播一次；被浏览器拦截则静默跳过）
+  useEffect(() => {
+    if (initial?.id && initial?.audioUrl && initial?.audioFilename) {
+      toggleVoice(initial.audioFilename, initial.audioUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // 表单草稿自动保存：刷新页面后可以继续，不丢已经填好的内容和已选的候选图
   useEffect(() => {
     try {
