@@ -42,6 +42,7 @@ const EMPTY_FORM = {
   sampleLine: '',
   artStyle: '',
   imageSource: '',
+  signatureSfxId: '',
 };
 
 export function formFromTemplate(t) {
@@ -81,6 +82,7 @@ export function actorToForm(a) {
     templateId: a.templateId,
     artStyle: a.artStyle,
     imageSource: a.imageSource,
+    signatureSfxId: a.signatureSfxId || '',
   };
 }
 
@@ -198,6 +200,7 @@ function ActorForm({
   templates = [],
   usedTemplates = new Set(),
   nav = null,
+  sfxList = [],
 }) {
   const { pushToast } = useToast();
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
@@ -247,18 +250,27 @@ function ActorForm({
       const el = e.target;
       const tag = (el?.tagName || '').toLowerCase();
       if (['input', 'textarea', 'select', 'button'].includes(tag) || el?.isContentEditable) return;
-      if (!form.audioUrl || !form.audioFilename) return;
-      e.preventDefault();
-      toggleVoice(form.audioFilename, form.audioUrl);
+      const sfxItem = sfxList.find((x) => x.id === form.signatureSfxId);
+      if (form.audioUrl && form.audioFilename) {
+        e.preventDefault();
+        toggleVoice(form.audioFilename, form.audioUrl);
+      } else if (sfxItem?.url) {
+        e.preventDefault();
+        toggleVoice(`sfx:${sfxItem.id}`, sfxItem.url);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [form.audioUrl, form.audioFilename, toggleVoice]);
+  }, [form.audioUrl, form.audioFilename, form.signatureSfxId, sfxList, toggleVoice]);
 
   // 从演员卡片进入编辑时，自动试听一遍已绑定的原声（只播一次；被浏览器拦截则静默跳过）
   useEffect(() => {
     if (initial?.id && initial?.audioUrl && initial?.audioFilename) {
       toggleVoice(initial.audioFilename, initial.audioUrl);
+    } else if (initial?.id && initial?.signatureSfxId) {
+      // 不开口的角色（如叮叮叔）自动试听他的标志音效
+      const sfxItem = sfxList.find((x) => x.id === initial.signatureSfxId);
+      if (sfxItem?.url) toggleVoice(`sfx:${sfxItem.id}`, sfxItem.url);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -457,6 +469,7 @@ function ActorForm({
         voice_id: form.voiceId || '',
         template_id: form.templateId || '',
         art_style: form.artStyle || '',
+        signature_sfx_id: form.signatureSfxId || '',
       };
       if (form.imageBase64) body.image_base64 = form.imageBase64;
       else body.image_filename = form.imageFilename;
@@ -1112,6 +1125,41 @@ function ActorForm({
           ) : (
             <p className="text-[11px] text-slate-500">未绑定原声（不开口的角色可以留空）</p>
           )}
+          {sfxList.length ? (
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-slate-400 shrink-0">标志音效</span>
+              <select
+                value={form.signatureSfxId || ''}
+                onChange={(e) => patch({ signatureSfxId: e.target.value })}
+                className="min-w-0 flex-1 rounded-lg border border-slate-700/80 bg-[#090d14] px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-blue-500"
+              >
+                <option value="">无（不关联音效）</option>
+                {sfxList.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+              {form.signatureSfxId && sfxList.find((x) => x.id === form.signatureSfxId)?.url ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const x = sfxList.find((y) => y.id === form.signatureSfxId);
+                    toggleVoice(`sfx:${x.id}`, x.url);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 px-2 py-0.5 text-[11px] text-amber-100 hover:bg-amber-500/15 cursor-pointer shrink-0"
+                >
+                  {playingVoice === `sfx:${form.signatureSfxId}` ? (
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                  ) : (
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                  )}
+                  <span>{playingVoice === `sfx:${form.signatureSfxId}` ? '停止' : '试听'}</span>
+                  {!form.audioUrl ? <span className="text-[10px] text-amber-300/60">空格</span> : null}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -1384,6 +1432,7 @@ export default function AssetLibraryModal({
                   })()}
                   templates={meta.templates || []}
                   usedTemplates={usedTemplates}
+                  sfxList={sfxList}
                   aiAvailable={meta.aiAvailable}
                   genres={meta.genres || []}
                   roleTypes={meta.roleTypes || []}
@@ -1517,6 +1566,20 @@ export default function AssetLibraryModal({
                               <Play className="w-2.5 h-2.5 fill-current" />
                             )}
                             <span>{a.audioDuration}s 原声</span>
+                          </button>
+                        ) : a.signatureSfxUrl ? (
+                          <button
+                            type="button"
+                            title={a.signatureSfxName}
+                            onClick={stop(() => toggle(`sfx:${a.id}`, a.signatureSfxUrl))}
+                            className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded-full bg-amber-950/90 border border-amber-400/50 px-2 py-0.5 text-[10px] text-amber-200 cursor-pointer"
+                          >
+                            {playingKey === `sfx:${a.id}` ? (
+                              <Square className="w-2.5 h-2.5 fill-current" />
+                            ) : (
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                            )}
+                            <span>标志音效</span>
                           </button>
                         ) : (
                           <span className="absolute bottom-1.5 right-1.5 rounded-full bg-slate-950/85 border border-slate-700 px-2 py-0.5 text-[10px] text-slate-400">

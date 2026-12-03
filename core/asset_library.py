@@ -144,6 +144,14 @@ def seed_assets(store, assets_root, presets_sfx_dir, images_dir, audio_dir):
         if cur and not cur.get("genre"):
             cur["genre"] = "美剧同人"
             store.upsert_actor(cur)
+    # 叮叮叔从不开口，他的「声音」就是桌上的铜铃：默认关联急促连按铃声（只补空值）
+    ding = store.get_actor("actor_dingdingshu")
+    if ding and not ding.get("signature_sfx_id"):
+        for sid in ("sfx_hector_bell_rapid", "sfx_brass_bell"):
+            if store.get_sfx(sid):
+                ding["signature_sfx_id"] = sid
+                store.upsert_actor(ding)
+                break
     return report
 
 

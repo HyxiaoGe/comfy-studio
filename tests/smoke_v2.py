@@ -1097,13 +1097,22 @@ class P7ActorTemplates(unittest.TestCase):
         os.makedirs(imgs)
         open(os.path.join(imgs, "TioSalamanca.webp"), "wb").write(b"x")
         st = StudioStorage(os.path.join(d, "t.db"))
-        seed_assets(st, os.path.join(d, "assets"), "", imgs, os.path.join(d, "audio"))
+        seed_assets(st, os.path.join(d, "assets"), os.path.join(ROOT, "presets", "sfx"), imgs, os.path.join(d, "audio"))
         self.assertEqual(st.get_actor("actor_dingdingshu")["genre"], "美剧同人")
+        self.assertEqual(st.get_actor("actor_dingdingshu")["signature_sfx_id"], "sfx_hector_bell_rapid")
         a = st.get_actor("actor_dingdingshu")
         a["genre"] = "通用"
         st.upsert_actor(a)
-        seed_assets(st, os.path.join(d, "assets"), "", imgs, os.path.join(d, "audio"))
+        seed_assets(st, os.path.join(d, "assets"), os.path.join(ROOT, "presets", "sfx"), imgs, os.path.join(d, "audio"))
         self.assertEqual(st.get_actor("actor_dingdingshu")["genre"], "通用")  # 不覆盖用户修改
+        code, a = http("POST", "/api/actors", body={"name": "按铃老人", "signature_sfx_id": "sfx_brass_bell"})
+        act = a["actor"]
+        self.assertEqual(act["signatureSfxId"], "sfx_brass_bell")
+        self.assertEqual(act["signatureSfxName"], "叮叮叔原声按铃（单次）")
+        self.assertTrue(act["signatureSfxUrl"].startswith("/studio-assets/sfx/"))
+        code, a2 = http("POST", "/api/actors", body={"id": act["id"], "name": "按铃老人"})
+        self.assertEqual(a2["actor"]["signatureSfxId"], "sfx_brass_bell")  # 只改名不清空
+        http("DELETE", "/api/actors/" + act["id"])
 
     def test_03_ai_portrait_voice_and_save(self):
         FAKE_BAILIAN.requests.clear()

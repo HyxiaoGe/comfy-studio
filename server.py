@@ -143,7 +143,7 @@ ACTOR_TEMPLATES_PATH = os.path.join(BASE_DIR, "presets", "actor_templates.json")
 ACTOR_GENRES = ["都市", "古装", "通用", "美剧同人"]
 ACTOR_ROLE_TYPES = ["男主", "女主", "反派", "配角", "长辈"]
 ACTOR_PROFILE_KEYS = ("genre", "role_type", "gender", "age_group", "appearance", "voice_prompt", "voice_id", "template_id",
-                      "art_style", "image_source")
+                      "art_style", "image_source", "signature_sfx_id")
 STAGE_MAX_BYTES = 150 * 1024 * 1024
 STAGE_EXTS = (
     ".mp4", ".mov", ".mkv", ".webm", ".m4v",
@@ -343,6 +343,14 @@ def _studio_asset_url(kind, filename):
     return f"/studio-assets/{kind}/{urllib.parse.quote(fn)}"
 
 
+def _signature_sfx_view(sid):
+    item = get_store().get_sfx(sid) if sid else None
+    if not item or not os.path.isfile(os.path.join(SFX_DIR, item.get("filename") or "")):
+        return {"signatureSfxId": sid if item else "", "signatureSfxName": "", "signatureSfxUrl": ""}
+    return {"signatureSfxId": sid, "signatureSfxName": item["name"],
+            "signatureSfxUrl": _studio_asset_url("sfx", item["filename"])}
+
+
 def public_actor(actor):
     if not actor:
         return None
@@ -369,6 +377,7 @@ def public_actor(actor):
         "templateId": actor.get("template_id") or "",
         "artStyle": actor.get("art_style") or "",
         "imageSource": actor.get("image_source") or "",
+        **_signature_sfx_view(actor.get("signature_sfx_id") or ""),
         "createdAt": actor.get("created_at"),
         "updatedAt": actor.get("updated_at"),
     }
