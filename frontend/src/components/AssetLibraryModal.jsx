@@ -186,7 +186,9 @@ function ActorForm({
 
   // 最近生成的候选默认只看「同一个角色模板」下的（空白新建 = 无模板），避免不同角色的图混在一起
   const recentQuery = () =>
-    `template_id=${encodeURIComponent(form.templateId || '')}${showAllRecent ? '&all=1' : ''}`;
+    `template_id=${encodeURIComponent(form.templateId || '')}&actor_id=${encodeURIComponent(form.id || '')}${
+      showAllRecent ? '&all=1' : ''
+    }`;
   const loadRecent = () => {
     const q = recentQuery();
     fetch(`/api/actors/portrait-candidates?${q}`)
@@ -203,6 +205,21 @@ function ActorForm({
     loadRecent();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.templateId, showAllRecent]);
+
+  // 空格键：播放 / 暂停已绑定的原声（在输入框、下拉框、按钮上按空格保持原有行为）
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      const el = e.target;
+      const tag = (el?.tagName || '').toLowerCase();
+      if (['input', 'textarea', 'select', 'button'].includes(tag) || el?.isContentEditable) return;
+      if (!form.audioUrl || !form.audioFilename) return;
+      e.preventDefault();
+      toggleVoice(form.audioFilename, form.audioUrl);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [form.audioUrl, form.audioFilename, toggleVoice]);
 
   // 从演员卡片进入编辑时，自动试听一遍已绑定的原声（只播一次；被浏览器拦截则静默跳过）
   useEffect(() => {
@@ -331,6 +348,7 @@ function ActorForm({
         prompt,
         style: form.artStyle || defaultArtStyle,
         template_id: form.templateId || '',
+        actor_id: form.id || '',
         n: 4,
         ref_image_filename: mode === 'edit' ? form.imageFilename : undefined,
       });
@@ -363,6 +381,7 @@ function ActorForm({
         voice_prompt: form.voicePrompt.trim(),
         preview_text: line,
         template_id: form.templateId || '',
+        actor_id: form.id || '',
       });
       patch({
         audioFilename: res.audioFilename,
@@ -995,6 +1014,7 @@ function ActorForm({
                   <Play className="w-2.5 h-2.5 fill-current" />
                 )}
                 <span>{playingVoice === form.audioFilename ? '停止' : '试听'}</span>
+                <span className="text-[10px] text-emerald-300/60">空格</span>
               </button>
               <button
                 type="button"

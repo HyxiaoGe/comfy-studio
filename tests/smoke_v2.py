@@ -1175,7 +1175,7 @@ class P7ActorTemplates(unittest.TestCase):
         # 只改名字时不应清空档案字段
         code, a2 = http("POST", "/api/actors", body={"id": act["id"], "name": "顾总"})
         self.assertEqual((a2["actor"]["name"], a2["actor"]["genre"], a2["actor"]["voiceId"]), ("顾总", "都市", v["voiceId"]))
-        code, rc = http("GET", "/api/actors/portrait-candidates")
+        code, rc = http("GET", f"/api/actors/portrait-candidates?template_id=tpl_ceo&actor_id={act['id']}")
         self.assertTrue([c for c in rc["candidates"] if c["filename"] == pick][0]["used"])
         http("DELETE", "/api/actors/" + act["id"])
 
@@ -1213,6 +1213,32 @@ class P7ActorTemplates(unittest.TestCase):
                                                     "audio_filename": v["audioFilename"], "template_id": "tpl_prince"})
         self.assertEqual(a["actor"]["voiceId"], v["voiceId"])
         http("DELETE", "/api/actors/" + a["actor"]["id"])
+
+    def test_07_candidates_scoped_by_actor(self):
+        # 一个没有模板的老演员（类似美剧同人）：编辑时看不到「空白新建」的候选，只看给它自己生成的
+        code, a = http("POST", "/api/actors", body={"name": "老演员", "image_filename": ""})
+        aid = a["actor"]["id"]
+        code, blank_new = http("POST", "/api/actors/generate-portraits", body={"prompt": "空白新建的图", "n": 1})
+        code, own = http("POST", "/api/actors/generate-portraits",
+                         body={"prompt": "换个造型", "actor_id": aid, "n": 1})
+        b_fn, o_fn = blank_new["candidates"][0]["filename"], own["candidates"][0]["filename"]
+        code, for_actor = http("GET", f"/api/actors/portrait-candidates?template_id=&actor_id={aid}")
+        names = {c["filename"] for c in for_actor["candidates"]}
+        self.assertIn(o_fn, names)
+        self.assertNotIn(b_fn, names)
+        code, for_new = http("GET", "/api/actors/portrait-candidates?template_id=")
+        names_new = {c["filename"] for c in for_new["candidates"]}
+        self.assertIn(b_fn, names_new)
+        self.assertNotIn(o_fn, names_new)
+        # 新建演员入库后，选中的那张归到它名下，编辑它时仍能看到
+        code, n = http("POST", "/api/actors", body={"name": "新角色", "image_filename": b_fn})
+        nid = n["actor"]["id"]
+        code, for_n = http("GET", f"/api/actors/portrait-candidates?template_id=&actor_id={nid}")
+        self.assertIn(b_fn, {c["filename"] for c in for_n["candidates"]})
+        code, for_new2 = http("GET", "/api/actors/portrait-candidates?template_id=")
+        self.assertNotIn(b_fn, {c["filename"] for c in for_new2["candidates"]})
+        http("DELETE", "/api/actors/" + aid)
+        http("DELETE", "/api/actors/" + nid)
 
     def test_04_paid_candidates_kept_7_days(self):
         from core.asset_library import prune_staging

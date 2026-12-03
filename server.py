@@ -409,7 +409,19 @@ def portrait_source(filename):
             "label": " · ".join(parts), "template_id": meta.get("template_id") or ""}
 
 
-def list_portrait_candidates(limit=60, template_id="", show_all=False):
+def _candidate_belongs(meta, template_id, actor_id):
+    """
+    候选归属：编辑已有演员时，只看给这个演员生成的，外加同一模板下还没归属任何演员的；
+    新建时，只看同一模板（空白 = 无模板）下还没归属任何演员的。
+    """
+    m_actor = meta.get("actor_id") or ""
+    m_tpl = meta.get("template_id") or ""
+    if actor_id:
+        return m_actor == actor_id or (bool(template_id) and not m_actor and m_tpl == template_id)
+    return not m_actor and m_tpl == (template_id or "")
+
+
+def list_portrait_candidates(limit=60, template_id="", show_all=False, actor_id=""):
     """
     列出 staging 里 7 天内生成过的 AI 定妆照候选（刷新页面也能找回，不用重新花钱生成）。
     默认只返回同一个角色模板下生成的候选（空白新建 = 无模板）；show_all=True 返回全部。
@@ -429,7 +441,7 @@ def list_portrait_candidates(limit=60, template_id="", show_all=False):
     out = []
     for mt, fn in items:
         src = portrait_source(fn)
-        if not show_all and src["template_id"] != (template_id or ""):
+        if not show_all and not _candidate_belongs(_staging_meta(fn), template_id, actor_id):
             continue
         out.append({"filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used,
                     "source": src["label"], "templateId": src["template_id"]})
@@ -438,7 +450,7 @@ def list_portrait_candidates(limit=60, template_id="", show_all=False):
     return out
 
 
-def list_voice_candidates(limit=30, template_id="", show_all=False):
+def list_voice_candidates(limit=30, template_id="", show_all=False, actor_id=""):
     """列出 staging 里 7 天内 AI 设计过的音色（试音音频 + 声音描述），按角色模板过滤。"""
     if not os.path.isdir(STAGING_DIR):
         return []
@@ -454,7 +466,7 @@ def list_voice_candidates(limit=30, template_id="", show_all=False):
     out = []
     for mt, fn in items:
         meta = _staging_meta(fn)
-        if not show_all and (meta.get("template_id") or "") != (template_id or ""):
+        if not show_all and not _candidate_belongs(meta, template_id, actor_id):
             continue
         out.append({
             "filename": fn, "url": _studio_asset_url("staging", fn), "createdAt": mt, "used": fn in used,
@@ -2299,11 +2311,13 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._json({"candidates": list_portrait_candidates(
                 template_id=(qs.get("template_id") or [""])[0],
+                actor_id=(qs.get("actor_id") or [""])[0],
                 show_all=(qs.get("all") or ["0"])[0] == "1")})
         elif path == "/api/actors/voice-candidates":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._json({"candidates": list_voice_candidates(
                 template_id=(qs.get("template_id") or [""])[0],
+                actor_id=(qs.get("actor_id") or [""])[0],
                 show_all=(qs.get("all") or ["0"])[0] == "1")})
         elif path == "/api/actor-templates":
             self._json({
@@ -2675,7 +2689,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(blob)
             with open(os.path.join(STAGING_DIR, fn + ".json"), "w", encoding="utf-8") as f:
                 json.dump({"model": model, "style": style, "mode": mode, "created_at": time.time(),
-                           "template_id": str(data.get("template_id") or ""), "prompt": text}, f, ensure_ascii=False)
+                           "template_id": str(data.get("template_id") or ""),
+                           "actor_id": str(data.get("actor_id") or ""), "prompt": text}, f, ensure_ascii=False)
             out.append({"filename": fn, "url": _studio_asset_url("staging", fn), "source": portrait_source(fn)["label"]})
         self._json({"candidates": out, "mode": mode, "style": style, "model": model})
 
@@ -2705,7 +2720,8 @@ class Handler(BaseHTTPRequestHandler):
         _write_staging_meta(fn, {
             "voice_id": res["voice_id"], "target_model": res["target_model"],
             "voice_prompt": str(data.get("voice_prompt") or ""), "preview_text": str(data.get("preview_text") or ""),
-            "template_id": str(data.get("template_id") or ""), "created_at": time.time(),
+            "template_id": str(data.get("template_id") or ""), "actor_id": str(data.get("actor_id") or ""),
+            "created_at": time.time(),
         })
         self._json({
             "audioFilename": fn,
@@ -2795,6 +2811,13 @@ class Handler(BaseHTTPRequestHandler):
             "audio_duration": aud_dur if aud_fn else 0.0,
             "tags": data.get("tags") if isinstance(data.get("tags"), list) else (existing or {}).get("tags", []),
         })
+        # 入库时把选中的候选图 / 音色归到这个演员名下，之后编辑它时仍能在「最近生成」里看到
+        for fn in (img_fn, aud_fn):
+            if fn and fn.startswith(("portrait_", "voice_vd_")):
+                meta = _staging_meta(fn)
+                if meta and meta.get("actor_id") != actor["id"]:
+                    meta["actor_id"] = actor["id"]
+                    _write_staging_meta(fn, meta)
         self._json({"actor": public_actor(actor)})
 
     def _handle_save_sfx(self):
