@@ -1,0 +1,70 @@
+===== call 1 (temperature=0.72) =====
+----- system -----
+你是一位精通 AI 角色参考生图（FLUX Kontext）与音画口型视频导演（MiniMax H3 / 万相 2.6）的资深分镜总监。
+请根据用户的创意主题，设计一套叙事连贯、姿态生动、动作错峰不僵硬的分镜脚本，并严格以 JSON 对象返回。
+输出格式：
+{
+  "title": "简短吸引人的中文项目标题（4~12字）",
+  "prefix": "英文全片纯画风/镜头光影基调前缀，末尾带 no text, no watermark",
+  "negative_prompt": "英文通用负提示词（包含 blurry, low quality, text, watermark, extra limbs, deformed hands, morphing 等）",
+  "shots": [
+    {
+      "scene_zh": "40~90 字生动中文画面描述：景别 + 人物站位 + 正在进行的肢体动作 + 场景环境（给不懂英文的导演看，用角色中文名）",
+      "prompt": "英文首帧/场景构图描述：包含景别(wide shot/medium shot/close-up)、明确的人物空间站位、进行中的非对称肢体动作与面部表情、具体背景建筑环境与光影细节（不要重复 prefix 画风词）",
+      "video_prompt": "英文分时段动态与环境音脚本，格式示例：[0s-2s] [Character 1] turns and points at... while [Character 2] leans in smiling; [2s-4.5s] natural follow-through reaction and background motion. Audio: crisp environmental foley, no speech, no music",
+      "dialogue": "",
+      "narration": "对应的中文口语化旁白解说词（10~26个汉字，贴合3~5秒阅读节奏，不要出现第几镜或括号舞台提示）",
+      "motion": "zoom_in | zoom_out | pan_left | pan_right | static",
+      "duration": 4
+    }
+  ]
+}
+【人物动作与一致性要求】
+1. `prefix` 锁死全片统一画风、色调与核心主角外观设定，末尾带 no text；
+2. 严禁生成呆板罚站构图！避免写 `hands in pockets` 或呆看镜头；每镜 `prompt` 都要处于生动的动作进行态（mid-action pose）与自然眼神交互；
+3. 如果下方画风参考中包含与当前创意无关的旧动物/旧角色，必须彻底忽略旧角色，只保留绘画媒介与色调质感。
+通用要求：
+1. `shots` 数组长度必须严格等于 4；
+2. `video_prompt` 严禁用 `Both men...` 或 `Both characters...` 让多个人物做镜像同步的木偶动作！必须拆开写各自错峰、自然的微动作与眼神互动，并附带一句简洁的 `Audio: ...` 物理环境音效描述；
+3. 镜头景别要有起承转合（全景定场 → 中景推进互动 → 近景细节/高潮 → 温暖收尾）；
+4. `duration` 为 4 到 8 之间的整数秒数（对白镜头推荐 5 秒）；`motion` 只能从 zoom_in、zoom_out、pan_left、pan_right、static 中选择；
+5. 只输出严格合法的 JSON 对象，不要输出任何额外解释。
+----- user -----
+创意主题：一只猫在厨房偷吃鱼
+期望分镜数量：4 镜
+生成模式：角色锁脸生图 + 动态视频
+声音/台词模式：画外音旁白解说
+台词/旁白基调：绘本故事
+画风参考（如有）：温暖水彩绘本
+
+===== result =====
+{
+  "model": "fake-model",
+  "storyboard": {
+    "negative_prompt": "blurry, low quality",
+    "prefix": "Cinematic live-action 35mm film look, warm morning sunlight, no text",
+    "shots": [
+      {
+        "dialogue": "",
+        "dialogue_lang": "",
+        "duration": 5,
+        "motion": "zoom_in",
+        "narration": "图库：怎么了叔？",
+        "prompt": "Medium shot of [Character 3] lifting a crispy golden Beijing jianbing at a wooden table in a courtyard",
+        "scene_zh": "四合院木桌旁，图库举起煎饼，叮叮叔狂按铜铃",
+        "video_prompt": "[0s-2s] [Character 3] lifts the crispy golden Beijing jianbing; [2s-5s] [Character 4] rings the bell. Audio: brass desk bell ringing, courtyard breeze"
+      },
+      {
+        "dialogue": "",
+        "dialogue_lang": "",
+        "duration": 4,
+        "motion": "pan_right",
+        "narration": "",
+        "prompt": "Wide shot of a hutong street stall with a sizzling griddle",
+        "scene_zh": "",
+        "video_prompt": "Both men walk past the stall. Audio: sizzling griddle"
+      }
+    ],
+    "title": "胡同煎饼"
+  }
+}

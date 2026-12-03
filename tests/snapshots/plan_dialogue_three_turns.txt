@@ -1,0 +1,44 @@
+{
+  "char_to_audio_num": {
+    "1": 1,
+    "2": 2,
+    "3": 3
+  },
+  "has_spoken": true,
+  "shot_audio_filenames": [
+    "walt.wav",
+    "jesse.wav",
+    "tuco.wav"
+  ],
+  "speaker_map": {
+    "1": "S1",
+    "2": "S2",
+    "3": "S3"
+  },
+  "turns": [
+    {
+      "audio_num": 1,
+      "char_num": 1,
+      "lang_name": "English",
+      "line": "Listen.",
+      "speaker_id": "S1",
+      "target_char_num": 2
+    },
+    {
+      "audio_num": 2,
+      "char_num": 2,
+      "lang_name": "English",
+      "line": "Yo what?",
+      "speaker_id": "S2",
+      "target_char_num": null
+    },
+    {
+      "audio_num": 3,
+      "char_num": 3,
+      "lang_name": "English",
+      "line": "Tight! Tight!",
+      "speaker_id": "S3",
+      "target_char_num": null
+    }
+  ]
+}

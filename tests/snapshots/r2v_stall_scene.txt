@@ -1,0 +1,37 @@
+subject_definitions:
+<Subject 1> is the person in <Picture 1>, preserving their exact facial structure, age, hair, headwear or glasses, and outfit.
+<Subject 2> is the person in <Picture 2>, preserving their exact facial structure, age, hair, headwear or glasses, and outfit.
+<Audio 1> is the voice-timbre reference for <Subject 2> (S1), containing a spoken English vocal layer.
+
+summary:
+[reference generation + audio reference] The target video shows <Subject 1> and <Subject 2> interacting in a live-action scene, using <Audio 1> as the vocal timbre reference for synchronized on-screen lip-synced dialogue.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - exact facial identity, head proportions, and clothing from <Picture 1> are retained without blending.
+<Subject 2> (appears in [Shot 1]): fully_preserved - exact facial identity, head proportions, and clothing from <Picture 2> are retained without blending.
+<Audio 1>: reference - its vocal timbre, pitch, and delivery cadence guide the on-screen dialogue of <Subject 2> without copying the original signal.
+
+detailed_description:
+The target video uses a realistic live-action 35mm film style with natural warm lighting, shallow depth of field, and authentic skin texture.
+[Shot 1] Medium waist-up two-shot of <Subject 1> and <Subject 2> standing stationary right beside the stall a street stall with a sizzling griddle making crepe, looking attentively at the food. They remain standing right beside the stall throughout the entire shot without walking past it, keeping the sizzling griddle clearly visible in the foreground. The camera holds a steady framing keeping the characters and the stall clearly in view, with a subtle slow push-in. the first man leads the gesture while the second man reacts naturally and walking forward. At the start of the shot, <Subject 2> (S1) leans slightly toward the sizzling griddle watching the food being made and glances at <Subject 1> without looking into the camera lens, gestures animatedly with one hand and intense facial energy while <Subject 1> remains relaxed with hands down watching quietly (never pointing simultaneously), opens their mouth with clear, expressive lip articulation, and says in the exact vocal timbre and cadence referenced from <Audio 1>: <d>[English] Yo, this smells amazing, man!</d> <Subject 2> then closes their lips naturally. Meanwhile, <Subject 1> keeps their lips closed without speaking any words.
+
+overall_soundscape:
+Natural environmental sounds of sizzling griddle continue gently throughout the scene.
+
+non_diegetic_music:
+N/A
+
+----- meta -----
+{
+  "ref_audios": [
+    "jesse_ref.wav"
+  ],
+  "ref_images": [
+    "walt.webp",
+    "jesse.webp"
+  ],
+  "ref_labels": [
+    "老白",
+    "小粉"
+  ]
+}

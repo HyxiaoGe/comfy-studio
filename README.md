@@ -1,6 +1,6 @@
 # Comfy Studio (ComfyUI 批量生图与分镜出片流水线)
 
-基于本地 ComfyUI API 的轻量级批量生图与短视频分镜生产工坊。纯 Python 标准库实现，零外部依赖，专为消费级显卡（如 RTX 3060 12GB）的显存安全串行调度与快速出片优化。
+基于本地 ComfyUI API 的轻量级批量生图与短视频分镜生产工坊。后端要求 Python 3.11+，依赖见 `requirements.txt`，专为消费级显卡（如 RTX 3060 12GB）的显存安全串行调度与快速出片优化。
 
 ## 目录结构
 
@@ -25,13 +25,22 @@ comfy-studio/
 ## 快速开始
 
 ### 1. 启动 Web 生图工作台
-在运行 ComfyUI 的机器上，直接使用 ComfyUI 便携版自带的 Python 启动（无需额外 `pip install`）：
+后端通过 HTTP 调用 ComfyUI，可以运行在任意一台机器上（dev 服务器由 systemd 托管）：
 
 ```bash
-D:\ComfyUI\python_embeded\python.exe server.py
+python3 -m venv .venv            # 本机没有 3.11+ 可用 uv venv --python 3.12 .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python server.py
 ```
 
-启动后访问 `http://127.0.0.1:8899`（局域网其他设备如 Mac 可通过 `http://<Windows局域网IP>:8899` 访问）。
+启动后访问 `http://127.0.0.1:8899`，在顶栏「算力管理」里配置本地 ComfyUI 地址。
+
+### 测试
+```bash
+.venv/bin/python -m unittest tests.test_prompt_snapshots   # 提示词快照（纯函数，秒级）
+.venv/bin/python -m tests.smoke_v2                         # 后端冒烟（启动隔离服务，约 15 秒）
+```
+提示词输出有意变更时，用 `UPDATE_SNAPSHOTS=1` 重新生成快照，并在提交前检查 `tests/snapshots/` 的 diff。
 
 ### 2. 命令行批量生图
 ```bash

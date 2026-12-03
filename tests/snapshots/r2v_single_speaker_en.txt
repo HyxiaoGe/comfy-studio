@@ -1,0 +1,33 @@
+subject_definitions:
+<Subject 1> is the person in <Picture 1>, preserving their exact facial structure, age, hair, headwear or glasses, and outfit.
+<Audio 1> is the voice-timbre reference for <Subject 1> (S1), containing a spoken English vocal layer.
+
+summary:
+[reference generation + audio reference] The target video shows <Subject 1> interacting in a live-action scene, using <Audio 1> as the vocal timbre reference for synchronized on-screen lip-synced dialogue.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - exact facial identity, head proportions, and clothing from <Picture 1> are retained without blending.
+<Audio 1>: reference - its vocal timbre, pitch, and delivery cadence guide the on-screen dialogue of <Subject 1> without copying the original signal.
+
+detailed_description:
+The target video uses a realistic live-action 35mm film style with natural warm lighting, shallow depth of field, and authentic skin texture.
+[Shot 1] Medium close-up of <Subject 1> at a desk in a dim lab, blurred steel shelves in background. The character remains at the table throughout the entire shot without drifting out of frame. The camera holds a steady framing keeping the character and the table clearly in view, with a subtle slow push-in. At the start of the shot, <Subject 1> (S1) keeps a natural in-world eye-line on the scene in front of them without looking into the camera lens, <Subject 1> slowly raises his head, then stares coldly, opens their mouth with clear, expressive lip articulation, and says in the exact vocal timbre and cadence referenced from <Audio 1>: <d>[English] Say my name.</d> <Subject 1> then closes their lips naturally.
+
+overall_soundscape:
+Natural environmental sounds of lab equipment hum continue gently throughout the scene.
+
+non_diegetic_music:
+N/A
+
+----- meta -----
+{
+  "ref_audios": [
+    "walt_ref.wav"
+  ],
+  "ref_images": [
+    "walt.webp"
+  ],
+  "ref_labels": [
+    "老白"
+  ]
+}

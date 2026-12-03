@@ -50,9 +50,10 @@
 在动手修改任何代码前，请务必遵守以下项目现有约束与实测踩坑结论：
 
 ### 3.1 工程与部署约束
-1. **后端零第三方 pip 依赖铁律**：
-   - `server.py` 与 `core/*.py` 运行在系统 Python 3 环境（见 `.github/workflows/deploy.yml`：仅执行 `python3 -m py_compile server.py core/*.py`，无 `pip install` 步骤）。
-   - **严禁引入** `requests`、`fastapi`、`pydantic`、`openai`、`paramiko`、`websocket-client` 等任何第三方库！HTTP 请求一律用 `urllib.request`，数据库用 `sqlite3`，并发用 `threading` / `queue`，SSH 隧道与 FFmpeg 用 `subprocess`。
+1. **后端依赖管理（已取代原「零 pip 依赖」铁律，2026-12 起）**：
+   - 后端运行在 dev 服务器 Python 3.12 的项目内 `.venv`，依赖统一登记在 `requirements.txt` 并锁定版本，由 `.github/workflows/deploy.yml` 自动安装；最低支持 Python 3.11（可直接使用标准库 `tomllib`）。
+   - 后端早已不再运行于 ComfyUI 便携版自带的 Python，ComfyUI 仅通过 HTTP 调用，因此允许按需引入第三方库。
+   - 引入原则：只引入直接解决具体问题的小库（如 pydantic 校验 LLM 结构化输出），不引入 LangChain 一类重型框架；新增依赖需在提交说明中写明用途。
 2. **静态路由命名避撞铁律（极其重要！）**：
    - 前端 Vite 构建输出到 `web/dist/`，其编译产物自带 `/assets/*.js` 与 `/assets/*.css` 路由。
    - **严禁**将演员/音效媒体静态路由挂载在 `/assets/` 下！必须统一挂载为 **`/studio-assets/actors/<filename>`** 与 **`/studio-assets/sfx/<filename>`**（临时源媒体为 `/studio-assets/staging/<filename>`），并同步在 `frontend/vite.config.js` 的 `server.proxy` 中加入 `'/studio-assets': 'http://127.0.0.1:8899'`。

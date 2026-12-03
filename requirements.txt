@@ -1,0 +1,2 @@
+# Comfy Studio 后端依赖（Python >= 3.11，dev 服务器为 3.12）
+# 部署时由 .github/workflows/deploy.yml 安装到项目内 .venv；新增依赖请锁定版本号。

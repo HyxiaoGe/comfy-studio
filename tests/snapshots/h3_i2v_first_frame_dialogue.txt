@@ -1,0 +1,7 @@
+For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.
+
+integrated_multimodal_description: [Shot 1] Live-action, cinematic, starting from the exact composition and subjects shown in <Picture 1> (Two friends conversing with relaxed posture at a noodle stand), the subjects shift their posture naturally, turning their heads with relaxed hand gestures and blinking. The camera pushes in with small amplitude at slow speed. The first character (S1) opens their mouth clearly and says: <d>[English] Let's eat.</d> The second character (S2) opens their mouth clearly and says: <d>[English] Finally!</d>
+
+overall_soundscape: Realistic environmental ambience and subtle physical foley matching the movement in the scene continue gently throughout the video.
+
+non_diegetic_music: N/A

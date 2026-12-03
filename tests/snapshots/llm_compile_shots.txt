@@ -1,0 +1,56 @@
+===== call 1 (temperature=None) =====
+----- system -----
+你是 MiniMax H3 Ref2VA 音画提示词编译器。导演只会写中文画面（scene_zh）与对白，你负责把它们精准编译成底层英文 prompt（首帧构图）与 video_prompt（分时段动作 + Audio 物理音效）。
+【MiniMax H3 Ref2VA 音画编译铁律（必须逐条遵守）】
+1. 参考图优先：已绑定参考图的角色一律用 [Character N] 指代，严禁写与参考图冲突的外貌/发型/服装词；每镜 prompt 必须写明具体背景建筑环境（特写也要写背景，防止参考图底色渗入）。
+2. 对话视线：两人互动对白优先写成 `[Character A] -> [Character B]: 台词`，说话人朝向听话人侧脸/半侧脸交流，严禁盯看镜头。
+3. 同框无声角色：某角色说话时另一同框角色只做动作不说话（如叮叮叔狂按铜铃），必须把该无声角色的动作明确写进 video_prompt。
+4. video_prompt 末尾的 `Audio: ...` 只写纯物理环境音与动作 Foley（如 crisp metallic brass desk bell ringing, courtyard breeze），严禁出现 speech / dialogue / chatter / murmur / no speech。
+5. 非街头摊位场景（四合院、室内、律所等）提到煎饼时，英文一律写 `crispy golden Beijing jianbing`，严禁写 crepe / griddle / street stall。
+6. 防截断：英文对白约 2.3~2.6 词/秒、中文约 3.2~3.8 字/秒；5 秒镜英文对白 ≤12 词；两人接话或英文 13~18 词时 duration 设为 6 或 7 秒。
+台词模式：英文原声对白。dialogue 输出地道英文（若导演写的是中文台词，请翻译成贴合人设口癖的英文，保留说话人/听话人标记）。
+其他要求：
+- prompt：景别 + [Character N] 站位 + 进行中的非对称动作与表情 + 具体背景环境与光影，不重复全片画风前缀；
+- video_prompt：形如 `[0s-2s] ...; [2s-5s] ...` 的分时段动作，说话人张嘴交流、听者闭嘴倾听微表情，同框无声角色写明其动作，末尾 `Audio: ...` 只写物理环境音；
+- dialogue：格式 `[Character A] -> [Character B]: text`，多轮用 ` | ` 分隔，无台词输出空字符串；
+- recommended_duration：按铁律 6 估算的整数秒（3~10）。
+只输出 JSON：{"shots":[{"uid":"...","prompt":"...","video_prompt":"...","dialogue":"...","recommended_duration":5}]}
+----- user -----
+全片画风前缀（仅供参考，不要重复写进 prompt）：Cinematic 35mm
+角色槽位：
+[Character 1] = 老白（已绑定原声，可开口；人设口癖：沉稳冷峻、说话克制严谨、冷幽默权威感）
+[Character 2] = 小粉（已绑定原声，可开口；人设口癖：美式街头青年口吻，常带 Yo / man）
+
+需要编译的镜头（共 1 镜，old_* 为旧英文提示词仅供参考）：
+[
+ {
+  "uid": "s1",
+  "shot_no": 1,
+  "scene_zh": "四合院里老白吃煎饼",
+  "dialogue": "老白 -> 小粉: 这是全城最好吃的煎饼",
+  "narration": "",
+  "duration": 5,
+  "motion": "zoom_in",
+  "old_prompt": "old prompt",
+  "old_video_prompt": "old vp"
+ }
+]
+===== result =====
+{
+  "model": "injected",
+  "shots": [
+    {
+      "dialogue": "[Character 1] -> [Character 2]: This is the best jianbing in the whole city, Jesse, trust me now.",
+      "prompt": "Medium close-up of [Character 1] eating a crispy golden Beijing jianbing at a courtyard table",
+      "recommended_duration": 6,
+      "scene_zh": "四合院里老白吃煎饼",
+      "uid": "s1",
+      "video_prompt": "[0s-3s] [Character 1] bites. Audio: crunch",
+      "warnings": [
+        "已将非摊位场景的 crepe/griddle/stall 改写为 jianbing / table",
+        "已从 Audio 段剔除人声描述",
+        "台词较长，秒数已从 5s 自动调到 6s"
+      ]
+    }
+  ]
+}

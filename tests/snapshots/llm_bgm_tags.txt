@@ -1,0 +1,20 @@
+===== call 1 (temperature=0.6) =====
+----- system -----
+你是一位影视与绘本配乐总监，负责为 ACE-Step 1.5 AI 音乐生成模型撰写英文风格描述（tags）和建议 BPM。
+严格返回 JSON 对象：
+{"tags": "英文风格标签与乐器情绪描述（包含 instrumental, no vocals，例如: Warm acoustic guitar, gentle felt piano, soft glockenspiel bells, cozy healing storybook instrumental, no vocals）", "bpm": 92}
+要求：
+1. tags 必须使用英文，描述乐器、情绪、质感与节奏，并明确适合做视频旁白背景音乐（instrumental, no vocals, gentle, warm 等）；
+2. bpm 为 65~135 之间的整数；
+3. 只输出合法 JSON 对象。
+----- user -----
+视频标题：厨房猫
+画面画风：watercolor
+旁白摘录：小猫偷偷溜进厨房；鱼不见了
+
+===== result =====
+{
+  "bpm": 88,
+  "model": "fake-model",
+  "tags": "lofi, piano"
+}

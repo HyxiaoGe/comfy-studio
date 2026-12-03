@@ -1,0 +1,19 @@
+===== call 1 (temperature=None) =====
+----- system -----
+你是影视分镜翻译。请把每镜的英文画面描述（old_prompt / old_video_prompt）改写为 40~90 字的生动中文画面描述 scene_zh，包含景别、人物站位、正在进行的肢体动作和场景环境；[Character N] 请换成对应角色中文名。只输出 JSON：{"shots":[{"uid":"...","scene_zh":"..."}]}
+----- user -----
+角色槽位：
+[Character 1] = 老白（已绑定原声，可开口；人设口癖：沉稳冷峻、说话克制严谨、冷幽默权威感）
+[Character 2] = 小粉（已绑定原声，可开口；人设口癖：美式街头青年口吻，常带 Yo / man）
+
+镜头：[{"uid": "s1", "shot_no": 1, "scene_zh": "四合院里老白吃煎饼", "dialogue": "老白 -> 小粉: 这是全城最好吃的煎饼", "narration": "", "duration": 5, "motion": "zoom_in", "old_prompt": "old prompt", "old_video_prompt": "old vp"}]
+===== result =====
+{
+  "model": "injected",
+  "shots": [
+    {
+      "scene_zh": "老白在实验室抬头",
+      "uid": "s1"
+    }
+  ]
+}

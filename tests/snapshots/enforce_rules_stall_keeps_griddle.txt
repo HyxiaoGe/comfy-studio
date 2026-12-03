@@ -1,0 +1,8 @@
+{
+  "dialogue": "",
+  "duration": 5,
+  "prompt": "Street stall with a sizzling griddle making crepe",
+  "scene_zh": "胡同口的煎饼摊",
+  "video_prompt": "Audio: sizzling griddle",
+  "warnings": []
+}
