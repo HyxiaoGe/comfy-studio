@@ -37,7 +37,7 @@ comfy-studio/
 ├── workflows/             # ComfyUI 导出的 API 格式工作流
 ├── presets/               # 演员模板、种子音效、命令行示例清单
 ├── tests/                 # 单元测试、提示词快照、后端冒烟测试
-├── docs/                  # 设计规格
+├── docs/                  # 设计规格；后续短剧能力的实施方案见 docs/SHORT_DRAMA_PLAN.md
 └── outputs/               # 生成结果与 studio.db（已 gitignore）
 ```
 
