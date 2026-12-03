@@ -781,12 +781,15 @@ class P4DirectorAgent(unittest.TestCase):
 class FakeComfy:
     """最小假 ComfyUI：/prompt 排队、后台串行“渲染”并经 /ws 推送进度、/view 慢速回传视频。"""
 
-    def __init__(self, video_path, render_sec=1.2, download_sec=1.5, steps=4):
+    def __init__(self, video_path, render_sec=1.2, download_sec=1.5, steps=4, fail_ordinals=()):
         import base64 as _b64
         import hashlib as _hl
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.video = open(video_path, "rb").read()
         self.render_sec, self.download_sec, self.steps = render_sec, download_sec, steps
+        self.fail_ordinals = set(fail_ordinals)  # 第几个提交的 prompt（从 1 开始）执行报错
+        self.order = []         # 提交顺序的 pid
+        self.finished = {}      # pid -> 渲染完成时间
         self.submits = {}       # pid -> ts
         self.view_done = []     # ts
         self.deleted = []
@@ -868,6 +871,7 @@ class FakeComfy:
                     pid = uuid.uuid4().hex
                     with fake.lock:
                         fake.submits[pid] = time.time()
+                        fake.order.append(pid)
                         fake.queue.append((pid, data.get("prompt") or {}))
                     self._j({"prompt_id": pid, "number": len(fake.submits)})
                 elif path == "/queue":
@@ -919,10 +923,16 @@ class FakeComfy:
                         self._send({"type": "progress", "data": {"value": k, "max": self.steps, "prompt_id": pid, "node": nid}})
             self._send({"type": "executing", "data": {"node": None, "prompt_id": pid}})
             with self.lock:
-                self.history[pid] = {
-                    "status": {"status_str": "success", "completed": True, "messages": []},
-                    "outputs": {"92": {"images": [{"filename": f"{pid}.mp4", "subfolder": "video", "type": "output"}]}},
-                }
+                self.finished[pid] = time.time()
+                if self.order.index(pid) + 1 in self.fail_ordinals:
+                    self.history[pid] = {"status": {"status_str": "error", "completed": False,
+                                                    "messages": [["execution_error", {"exception_message": "CUDA out of memory"}]]},
+                                         "outputs": {}}
+                else:
+                    self.history[pid] = {
+                        "status": {"status_str": "success", "completed": True, "messages": []},
+                        "outputs": {"92": {"images": [{"filename": f"{pid}.mp4", "subfolder": "video", "type": "output"}]}},
+                    }
 
     def close(self):
         self.httpd.shutdown()
@@ -988,6 +998,90 @@ class P5PipelineProgress(unittest.TestCase):
         finally:
             http("POST", "/api/gpu/config", body={"local_comfyui_url": "http://127.0.0.1:9"})
             fake.close()
+
+class P8JobRobustness(unittest.TestCase):
+    """单镜失败隔离、全部失败、同一张卡上的任务按提交顺序串行。"""
+
+    def _run(self, fake, n_shots, title, jobs=1):
+        code, _ = http("POST", "/api/gpu/config", body={"local_comfyui_url": fake.url})
+        self.assertEqual(code, 200)
+        out = []
+        for j in range(jobs):
+            uids = [f"shot_{title}_{j}_{i}" for i in range(n_shots)]
+            code, p = http("POST", "/api/projects", body={
+                "title": title, "mode": "video", "shots": [{"uid": u, "prompt": "Wide shot", "duration": 5} for u in uids],
+            })
+            code, res = http("POST", "/api/generate-video", body={
+                "project_id": p["project"]["id"], "provider": "local",
+                "shots": [{"uid": u, "prompt": "Wide shot", "duration": 5} for u in uids],
+            })
+            self.assertEqual(code, 202, res)
+            out.append((p["project"]["id"], res["job_id"]))
+        finals = []
+        for pid, jid in out:
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                code, st = http("GET", f"/api/status/{jid}")
+                if st["status"] in ("done", "failed", "interrupted"):
+                    break
+                time.sleep(0.2)
+            code, proj = http("GET", f"/api/projects/{pid}")
+            finals.append((st, proj["project"]))
+        return finals
+
+    def setUp(self):
+        self.clip = os.path.join(TMP, "robust_out.mp4")
+        if not os.path.exists(self.clip):
+            make_test_mp4(self.clip, dur=1.0)
+
+    def tearDown(self):
+        http("POST", "/api/gpu/config", body={"local_comfyui_url": "http://127.0.0.1:9"})
+
+    def test_01_one_failed_shot_does_not_stop_the_batch(self):
+        fake = FakeComfy(self.clip, render_sec=0.3, download_sec=0.2, fail_ordinals={2})
+        try:
+            [(st, proj)] = self._run(fake, 3, "robust1")
+        finally:
+            fake.close()
+        self.assertEqual(st["status"], "done", st)
+        self.assertEqual(st["done"], 3)
+        self.assertEqual([f["index"] for f in st["failed"]], [1])
+        self.assertIn("CUDA out of memory", st["failed"][0]["error"])
+        self.assertEqual(st["error"], "1/3 镜失败")
+        self.assertEqual(sorted(it["index"] for it in st["items"]), [0, 2])
+        self.assertEqual(fake.deleted, [])  # 没有因为一镜失败撤回其余镜头
+        shots = proj["shots"]
+        self.assertTrue(shots[0]["videoFilename"] and shots[2]["videoFilename"])
+        self.assertEqual((shots[1].get("videoFilename") or "", shots[1]["videoStatus"]), ("", "error"))
+        self.assertIn("CUDA out of memory", shots[1]["videoError"])
+        self.assertEqual(st["progress"]["shots"][1]["stage"], "failed")
+        # 重启后从数据库读到的任务也带着失败明细
+        code, jobs_list = http("GET", "/api/jobs")
+        row = next(j for j in jobs_list["jobs"] if j["id"] == st["id"])
+        self.assertEqual([f["index"] for f in row["failed"]], [1])
+
+    def test_02_all_shots_failed_marks_job_failed(self):
+        fake = FakeComfy(self.clip, render_sec=0.2, download_sec=0.1, fail_ordinals={1, 2})
+        try:
+            [(st, proj)] = self._run(fake, 2, "robust2")
+        finally:
+            fake.close()
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(st["error"].startswith("全部 2 镜失败"), st["error"])
+        self.assertTrue(all(s["videoStatus"] == "error" for s in proj["shots"]))
+
+    def test_03_jobs_on_same_gpu_do_not_interleave(self):
+        fake = FakeComfy(self.clip, render_sec=0.3, download_sec=0.3)
+        try:
+            finals = self._run(fake, 2, "robust3", jobs=2)
+        finally:
+            fake.close()
+        self.assertEqual([st["status"] for st, _p in finals], ["done", "done"])
+        order = fake.order
+        self.assertEqual(len(order), 4)
+        # 第 2 个任务的首个提交发生在第 1 个任务两镜都渲染完之后（同一张卡串行，按提交顺序）
+        self.assertGreater(fake.submits[order[2]], max(fake.finished[order[0]], fake.finished[order[1]]))
+
 
 class P6OssRelay(unittest.TestCase):
     CFG_ENV = {"ALIYUN_ACCESS_KEY_ID": "AKID", "ALIYUN_ACCESS_KEY_SECRET": "SECRET",
@@ -1337,7 +1431,7 @@ def load_tests(loader, standard_tests, pattern):  # noqa: ARG001
 
 
 TEST_CASES = [P1AssetLibrary, P2GpuManager, P3PromptCompiler, P4DirectorAgent, P5PipelineProgress, P6OssRelay,
-              P7ActorTemplates]
+              P7ActorTemplates, P8JobRobustness]
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ from core.storage import StudioStorage  # noqa: E402
 from studio import config, state  # noqa: E402
 from studio.config import BASE_DIR, PRESETS_SFX_DIR, configure_output_paths  # noqa: E402
 from studio.handler import Handler  # noqa: E402
-from studio.runner import cloud_worker, compose_worker, worker  # noqa: E402
+from studio.runner import JOB_WORKERS, cloud_worker, compose_worker, worker  # noqa: E402
 from studio.state import current_comfy_url, get_store, has_active_gpu_jobs, invalidate_comfy_caps  # noqa: E402
 
 
@@ -74,7 +74,8 @@ def main(argv=None):
     state.gpu_mgr.start_watchdog()
     state.gpu_mgr.resume_after_restart()
 
-    threading.Thread(target=worker, daemon=True).start()
+    for _ in range(JOB_WORKERS):
+        threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=cloud_worker, daemon=True).start()
     threading.Thread(target=compose_worker, daemon=True).start()
     server = ThreadingHTTPServer((args.host, args.port), Handler)

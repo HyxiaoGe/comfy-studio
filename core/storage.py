@@ -249,6 +249,11 @@ class StudioStorage:
             self._conn.execute(
                 "ALTER TABLE jobs ADD COLUMN shot_uids_json TEXT NOT NULL DEFAULT '[]'"
             )
+        if "failed_json" not in cols:
+            # 单镜失败记录：[{index, uid, error}]（一镜失败不再连累整批）
+            self._conn.execute(
+                "ALTER TABLE jobs ADD COLUMN failed_json TEXT NOT NULL DEFAULT '[]'"
+            )
         pcols = {
             row["name"]
             for row in self._conn.execute("PRAGMA table_info(projects)").fetchall()
@@ -570,6 +575,7 @@ class StudioStorage:
             "shot_uids": _json_loads(row["shot_uids_json"], []) if "shot_uids_json" in keys else [],
             "results": _json_loads(row["results_json"], []),
             "items": _json_loads(row["items_json"], []),
+            "failed": _json_loads(row["failed_json"], []) if "failed_json" in keys else [],
             "error": row["error"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -618,6 +624,7 @@ class StudioStorage:
             "error": "error",
             "results": ("results_json", _json_dumps),
             "items": ("items_json", _json_dumps),
+            "failed": ("failed_json", _json_dumps),
         }
         sets = ["updated_at = ?"]
         params = [time.time()]

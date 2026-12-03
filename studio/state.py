@@ -131,3 +131,37 @@ def get_store():
         if store is None or store.db_path != os.path.abspath(config.DB_PATH):
             store = StudioStorage(config.DB_PATH)
         return store
+
+
+class FifoLock:
+    """先到先得的互斥锁（threading.Lock 唤醒顺序不保证，同一张卡上的任务要按提交顺序跑）。"""
+
+    def __init__(self):
+        self._cv = threading.Condition()
+        self._next_ticket = 0
+        self._serving = 0
+
+    def __enter__(self):
+        with self._cv:
+            ticket = self._next_ticket
+            self._next_ticket += 1
+            while ticket != self._serving:
+                self._cv.wait()
+        return self
+
+    def __exit__(self, *exc):
+        with self._cv:
+            self._serving += 1
+            self._cv.notify_all()
+        return False
+
+
+_endpoint_locks = {}
+_endpoint_locks_guard = threading.Lock()
+
+
+def endpoint_lock(url):
+    """同一个 ComfyUI 地址（同一张显卡）上同时只跑一个任务，避免模型来回切换；不同显卡可以并行。"""
+    key = (url or "").rstrip("/").lower()
+    with _endpoint_locks_guard:
+        return _endpoint_locks.setdefault(key, FifoLock())

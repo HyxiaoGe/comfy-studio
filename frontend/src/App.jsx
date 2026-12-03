@@ -628,7 +628,12 @@ export default function App() {
             const nextList = list.map((card) => {
               const idx = submittedUids.indexOf(card.uid);
               if (idx === -1) return card;
-              const item = (sj.items || [])[idx];
+              // 新任务的结果带 index，单镜失败时不能再按数组位置对应；旧任务没有 index 时按位置兜底
+              const items = sj.items || [];
+              const item = items.some((it) => typeof it.index === 'number')
+                ? items.find((it) => it.index === idx)
+                : items[idx];
+              const failure = (sj.failed || []).find((f) => f.index === idx);
               if (isVid) {
                 const prog = sj.progress?.shots?.[idx] || null;
                 if (item && card.videoFilename !== item.filename) {
@@ -647,6 +652,11 @@ export default function App() {
                     videoError: '',
                     sfxMix: null,
                   };
+                }
+                if (failure && !item) {
+                  if (card.videoStatus === 'error' && card.videoError === failure.error) return card;
+                  changed = true;
+                  return { ...card, videoStatus: 'error', videoProgress: null, videoError: failure.error };
                 }
                 if (sj.status === 'running' && !item && prog) {
                   const waiting = prog.stage === 'queued' || prog.stage === 'pending';
@@ -680,6 +690,11 @@ export default function App() {
                   status: 'ready',
                   error: '',
                 };
+              }
+              if (failure && !item) {
+                if (card.status === 'error' && card.error === failure.error) return card;
+                changed = true;
+                return { ...card, status: 'error', error: failure.error };
               }
               if (sj.status === 'running' && idx === Math.max(0, (sj.current_index || 1) - 1) && !card.filename) {
                 return { ...card, status: 'running', error: '' };
@@ -721,9 +736,23 @@ export default function App() {
             clearInterval(batchTimerRef.current);
             setBatchRunning(false);
             localStorage.removeItem(ACTIVE_BATCH_KEY);
-            setGpuProgress({ text: `全部完成 ${sj.done}/${sj.total}`, done: sj.done, total: sj.total, busy: false });
+            const failedN = (sj.failed || []).length;
+            const okN = sj.total - failedN;
+            setGpuProgress({
+              text: failedN ? `完成 ${okN}/${sj.total}，${failedN} 镜失败` : `全部完成 ${sj.done}/${sj.total}`,
+              done: sj.done,
+              total: sj.total,
+              busy: false,
+            });
             anyChanged = true;
-            pushToast(`${isVid ? 'AI 视频' : '分镜'}全部生成完成（${sj.done}/${sj.total}）`, 'success');
+            if (failedN) {
+              pushToast(
+                `${isVid ? 'AI 视频' : '分镜'}完成 ${okN}/${sj.total}，${failedN} 镜失败（失败原因见卡片），可点「一键补全缺${isVid ? '视频' : '图'}」重跑`,
+                'error'
+              );
+            } else {
+              pushToast(`${isVid ? 'AI 视频' : '分镜'}全部生成完成（${sj.done}/${sj.total}）`, 'success');
+            }
             refreshHealth();
           } else if (sj.status === 'failed' || sj.status === 'interrupted') {
             clearInterval(batchTimerRef.current);

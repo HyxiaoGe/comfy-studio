@@ -47,6 +47,7 @@ SHOT_STAGE_LABELS = {
     "subtitling": "生成字幕预览",
     "cloud": "云端生成中",
     "done": "完成",
+    "failed": "失败",
 }
 
 
@@ -55,7 +56,7 @@ _STAGE_SPAN = {
     "pending": (0.0, 0.0), "uploading": (0.0, 0.02), "queued": (0.0, 0.0), "loading": (0.02, 0.1),
     "encoding": (0.1, 0.14), "processing": (0.1, 0.14), "sampling": (0.14, 0.8), "decoding": (0.8, 0.86),
     "saving": (0.86, 0.9), "finished": (0.9, 0.9), "relaying": (0.9, 0.93), "downloading": (0.93, 0.99), "subtitling": (0.99, 0.995),
-    "cloud": (0.05, 0.9), "done": (1.0, 1.0),
+    "cloud": (0.05, 0.9), "done": (1.0, 1.0), "failed": (1.0, 1.0),
 }
 
 
@@ -77,7 +78,10 @@ def _shot_state_view(st):
             label = f"回传视频 {done_b / 1048576:.1f}MB"
     elif stage == "loading" and st.get("since"):
         label = f"{label} · {int(time.time() - st['since'])}s"
-    return {"stage": stage, "label": label, "pct": round(100.0 * (lo + (hi - lo) * frac), 1)}
+    view = {"stage": stage, "label": label, "pct": round(100.0 * (lo + (hi - lo) * frac), 1)}
+    if stage == "failed" and st.get("error"):
+        view["error"] = st["error"]
+    return view
 
 
 def set_shot_state(job, idx, stage, **extra):
@@ -102,7 +106,7 @@ def job_progress_view(job):
         return {"pct": 0.0, "label": "", "shots": views}
     agg = sum(min(100.0, v["pct"]) for v in views[:total]) if views else done * 100.0
     agg = max(agg, done * 100.0)
-    active = next((v for v in views if v["stage"] not in ("done", "pending", "queued")), None)
+    active = next((v for v in views if v["stage"] not in ("done", "failed", "pending", "queued")), None)
     if active is None and views and any(v["stage"] == "queued" for v in views):
         active = {"label": "显卡排队中"}
     return {"pct": round(agg / total, 1), "label": (active or {}).get("label", ""), "shots": views}
@@ -124,6 +128,7 @@ def public_job(job):
         "items": list(job["items"]),
         "out_dir": os.path.abspath(config.OUT_DIR),
         "error": job["error"],
+        "failed": list(job.get("failed") or []),
         "progress": job_progress_view(job) if job.get("shot_states") is not None else None,
         "transfer_note": job.get("transfer_note") or "",
     }
