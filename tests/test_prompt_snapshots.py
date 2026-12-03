@@ -21,6 +21,7 @@ sys.path.insert(0, ROOT)
 from core import llm_client  # noqa: E402
 from core.bailian_media import STYLE_PRESETS, build_portrait_prompt  # noqa: E402
 from core.director_agent import DirectorAgent  # noqa: E402
+from core.image_runner import _sanitize_kontext_scene_prompt  # noqa: E402
 from core.prompt_rules import enforce_h3_rules  # noqa: E402
 from core.video_runner import (  # noqa: E402
     build_video_prompt,
@@ -311,6 +312,14 @@ CASES = {
     # ---- 导演 Agent ----
     "agent_system_prompt": lambda: DirectorAgent(FakeAgentCtx(), llm_call=lambda *a, **k: None)
     .build_system_prompt("proj_demo", focus_shot_index=2),
+    # ---- FLUX Kontext 参考生图 ----
+    "kontext_prompts": lambda: "\n\n".join([
+        _sanitize_kontext_scene_prompt("", 1),
+        _sanitize_kontext_scene_prompt("[Character 1] wearing a hoodie with hands in pockets at a noodle stand", 1),
+        _sanitize_kontext_scene_prompt("老白 hands a box to 小粉 in a courtyard, from the reference image", 2,
+                                       ["老白", "小粉"]),
+        _sanitize_kontext_scene_prompt("Edit the photo: put [Character 1] on a beach", 1),
+    ]),
     # ---- 定妆照 ----
     "portrait_prompts": lambda: "\n\n".join(
         f"[{style} edit={edit}]\n" + "\n".join(build_portrait_prompt("二十岁的女大学生，白色连衣裙。", style, edit))
