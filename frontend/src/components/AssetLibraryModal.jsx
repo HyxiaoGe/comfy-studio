@@ -169,6 +169,13 @@ function ActorForm({
 }) {
   const { pushToast } = useToast();
   const [form, setForm] = useState({ ...EMPTY_FORM, ...(initial || {}), artStyle: initial?.artStyle || defaultArtStyle });
+  // 打开表单时的内容快照：只有真的改过才算「未保存」，只是点进来看看不弹确认、不存草稿
+  const snapshot = (f) => {
+    const { imageBase64, imageUrl, audioUrl, _k, ...rest } = f || {};
+    return JSON.stringify({ ...rest, img64: Boolean(imageBase64) });
+  };
+  const baselineRef = useRef(snapshot(form));
+  const isChanged = () => snapshot(form) !== baselineRef.current;
   const [source, setSource] = useState(aiAvailable ? 'ai' : 'video'); // ai | video | upload
   const [candidates, setCandidates] = useState([]);
   const [recent, setRecent] = useState([]);
@@ -201,8 +208,9 @@ function ActorForm({
   useEffect(() => {
     try {
       const { imageBase64, ...rest } = form;
-      const hasContent = rest.name || rest.appearance || rest.imageFilename || rest.audioFilename || rest.persona;
-      if (hasContent) localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...rest, imageUrl: imageBase64 ? '' : rest.imageUrl }));
+      if (snapshot(form) !== baselineRef.current) {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...rest, imageUrl: imageBase64 ? '' : rest.imageUrl }));
+      }
     } catch {
       // ignore quota errors
     }
@@ -409,6 +417,7 @@ function ActorForm({
 
   const currentTemplate = templates.find((t) => t.id === form.templateId) || null;
   const isDirty = () => {
+    if (!isChanged()) return false;
     if (form.imageFilename || form.audioFilename || form.imageBase64) return true;
     if (currentTemplate) {
       return (
@@ -431,8 +440,12 @@ function ActorForm({
 
   const handleBack = () => {
     if (
-      (form.imageFilename || form.audioFilename) &&
-      !window.confirm('放弃这个未保存的演员？（生成过的候选图和音色 7 天内仍可在「最近生成」里找回）')
+      isChanged() &&
+      !window.confirm(
+        form.id
+          ? `放弃对「${form.name || '这个演员'}」的修改？`
+          : '放弃这个未保存的演员？（生成过的候选图和音色 7 天内仍可在「最近生成」里找回）'
+      )
     )
       return;
     clearDraft();
