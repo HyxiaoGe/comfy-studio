@@ -13,7 +13,7 @@ import mimetypes
 import os
 import sys
 from http.server import BaseHTTPRequestHandler
-from studio.config import WEB_DIST_DIR, WEB_INDEX_PATH
+from studio.config import WEB_DIST_DIR
 
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
@@ -87,11 +87,26 @@ class BaseHandler(BaseHTTPRequestHandler):
         if self._serve_frontend_asset(path):
             return True
         if not path.startswith(_SPA_EXCLUDED_PREFIXES) and "." not in os.path.basename(path):
-            dist_index = os.path.join(WEB_DIST_DIR, "index.html")
-            target = dist_index if os.path.isfile(dist_index) else WEB_INDEX_PATH
-            self._file(target, "text/html; charset=utf-8")
+            self._serve_index()
             return True
         return False
+
+    def _serve_index(self):
+        """前端入口页（web/dist/index.html）。没有构建产物时明确提示，而不是返回一个空白页。"""
+        dist_index = os.path.join(WEB_DIST_DIR, "index.html")
+        if os.path.isfile(dist_index):
+            self._file(dist_index, "text/html; charset=utf-8")
+            return
+        body = (
+            "<!doctype html><meta charset='utf-8'><title>Comfy Studio</title>"
+            "<p style='font-family:sans-serif;padding:2em'>前端还没有构建，请在项目根目录执行："
+            "<code>npm --prefix frontend ci &amp;&amp; npm --prefix frontend run build</code></p>"
+        ).encode("utf-8")
+        self.send_response(503)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))

@@ -8,7 +8,6 @@ import uuid
 from core.ffmpeg_composer import render_subtitled_video_preview
 from studio import config
 from studio.common import build_webvtt, safe_filename, resolve_ref_audio_path, resolve_ref_image_path
-from studio.config import WEB_DIST_DIR, WEB_INDEX_PATH
 from studio.http_base import get, post
 
 
@@ -16,9 +15,7 @@ class MediaRoutes:
     @get("/")
     @get("/index.html")
     def _get_index(self):
-        dist_index = os.path.join(WEB_DIST_DIR, "index.html")
-        target = dist_index if os.path.isfile(dist_index) else WEB_INDEX_PATH
-        self._file(target, "text/html; charset=utf-8")
+        self._serve_index()
 
     @get("/api/vtt")
     def _get_vtt(self):

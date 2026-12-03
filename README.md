@@ -34,7 +34,6 @@ comfy-studio/
 │   └── …                  # TTS、百炼、OSS 中转、资产库等
 ├── prompts/               # 提示词模板与改写规则（TOML），见 prompts/README.md
 ├── frontend/              # React + Vite 前端源码，构建产物输出到 web/dist/
-├── web/index.html         # 旧版单文件前端（web/dist 不存在时的兜底页面）
 ├── workflows/             # ComfyUI 导出的 API 格式工作流
 ├── presets/               # 演员模板、种子音效、命令行示例清单
 ├── tests/                 # 单元测试、提示词快照、后端冒烟测试

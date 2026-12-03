@@ -42,7 +42,6 @@ BGM_WORKFLOW_PATH = os.path.join(BASE_DIR, "workflows", "ace_step_bgm_api.json")
 WEB_DIST_DIR = os.path.join(BASE_DIR, "web", "dist")
 
 
-WEB_INDEX_PATH = os.path.join(BASE_DIR, "web", "index.html")
 
 
 OUT_DIR = os.path.join(BASE_DIR, "outputs", "images")
