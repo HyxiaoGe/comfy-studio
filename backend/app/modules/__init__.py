@@ -1,0 +1,1 @@
+"""Pluggable vertical business modules."""

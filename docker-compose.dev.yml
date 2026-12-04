@@ -1,0 +1,51 @@
+# Mac 本机独立 Docker 中间件编排（当不连接 Dev 服务器时本地一键起 PG + Redis + MinIO）
+# 用法：docker compose -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: comfy-studio-dev-pg
+    environment:
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: studio_dev_password
+      POSTGRES_DB: comfy_studio
+    ports:
+      - "54329:5432"
+    volumes:
+      - comfy_dev_pg_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: comfy-studio-dev-redis
+    ports:
+      - "63799:6379"
+
+  minio:
+    image: minio/minio:latest
+    container_name: comfy-studio-dev-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin_change_me
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - comfy_dev_minio_data:/data
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: comfy-studio-dev-minio-init
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 minioadmin minioadmin_change_me; do
+        sleep 1;
+      done;
+      mc mb --ignore-existing local/studio-media;
+      exit 0;
+      "
+
+volumes:
+  comfy_dev_pg_data:
+  comfy_dev_minio_data:

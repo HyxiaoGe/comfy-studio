@@ -1,0 +1,90 @@
+services:
+  minio:
+    image: minio/minio:latest
+    container_name: comfy-studio-minio
+    command: server /data --console-address ":9001"
+    env_file: .env
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_change_me}
+    volumes:
+      - comfy_studio_minio_data:/data
+    mem_limit: 256m
+    restart: unless-stopped
+    networks:
+      - middleware_default
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: comfy-studio-minio-init
+    depends_on:
+      - minio
+    env_file: .env
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://comfy-studio-minio:9000 $${MINIO_ROOT_USER:-minioadmin} $${MINIO_ROOT_PASSWORD:-minioadmin_change_me}; do
+        sleep 2;
+      done;
+      mc mb --ignore-existing local/$${S3_BUCKET_NAME:-studio-media};
+      exit 0;
+      "
+    restart: "no"
+    networks:
+      - middleware_default
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: comfy-studio-api
+    depends_on:
+      - minio
+    env_file: .env
+    environment:
+      STORAGE_BACKEND: s3
+      S3_ENDPOINT_URL: http://comfy-studio-minio:9000
+    mem_limit: 512m
+    restart: unless-stopped
+    networks:
+      - middleware_default
+      - postgres_default
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: comfy-studio-worker
+    command: ["uv", "run", "arq", "app.worker.WorkerSettings"]
+    depends_on:
+      - api
+      - minio
+    env_file: .env
+    environment:
+      STORAGE_BACKEND: s3
+      S3_ENDPOINT_URL: http://comfy-studio-minio:9000
+    mem_limit: 512m
+    restart: unless-stopped
+    networks:
+      - middleware_default
+      - postgres_default
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: comfy-studio
+    depends_on:
+      - api
+    mem_limit: 256m
+    restart: unless-stopped
+    networks:
+      - middleware_default
+
+volumes:
+  comfy_studio_minio_data:
+
+networks:
+  middleware_default:
+    external: true
+  postgres_default:
+    external: true

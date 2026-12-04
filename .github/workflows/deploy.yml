@@ -6,40 +6,29 @@ on:
 concurrency:
   group: deploy-comfy-studio-dev
   cancel-in-progress: false
+
 jobs:
   deploy:
     runs-on: self-hosted
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-      - name: Set up venv & run checks
+
+      - name: Backend & Frontend CI Checks
         run: |
           set -euo pipefail
-          python3 -m venv .venv || { echo "::error::python3 -m venv 失败，请在服务器上执行 sudo apt install python3-venv"; exit 1; }
-          .venv/bin/pip install --quiet --disable-pip-version-check -r requirements-dev.txt
-          .venv/bin/python -m py_compile server.py core/*.py studio/*.py studio/routes/*.py
-          .venv/bin/python -m pyflakes server.py studio/
-          .venv/bin/python -m unittest tests.test_structure tests.test_prompt_lib tests.test_prompt_snapshots tests.test_project_sync tests.test_runner
+          uv sync --directory backend
+          uv run --directory backend ruff check app alembic tests
+          uv run --directory backend pytest -q
           npm --prefix frontend ci --no-audit --no-fund
           npm --prefix frontend run lint
-          npm --prefix frontend test
-      - name: Pull & build on dev server
+          npm --prefix frontend run build
+
+      - name: Deploy Containers on Dev Server
         run: |
           set -euo pipefail
-          cd /home/heyanxiao/project/comfy-studio
+          cd ~/project/comfy-studio
           git fetch origin main
           git reset --hard origin/main
-          [ -x .venv/bin/python ] || python3 -m venv .venv
-          .venv/bin/pip install --quiet --disable-pip-version-check -r requirements.txt
-          npm --prefix frontend ci --no-audit --no-fund
-          npm --prefix frontend run build
-      - name: Restart comfy-studio service & verify health
-        run: |
-          set -euo pipefail
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-          systemctl --user restart comfy-studio.service
-          sleep 2
-          systemctl --user is-active --quiet comfy-studio.service
-          curl -fsS http://127.0.0.1:8899/api/health
-          echo ""
+          docker compose up -d --build
+          docker image prune -f

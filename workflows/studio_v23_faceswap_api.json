@@ -1,0 +1,52 @@
+{
+  "target_load": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "target_image.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "加载目标底图"
+    }
+  },
+  "v2_src_0_load_0": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "source_face_0.png",
+      "upload": "image"
+    },
+    "_meta": {
+      "title": "加载源人脸参考 #1"
+    }
+  },
+  "v2_pro_swap_0": {
+    "class_type": "StudioFaceFusionProSwap",
+    "inputs": {
+      "target_image": ["target_load", 0],
+      "source_images": ["v2_src_0_load_0", 0],
+      "target_face_index": 0,
+      "swapper_model": "auto",
+      "pixel_boost": "256x256",
+      "likeness_boost": 0.52,
+      "restore_model": "GPEN-BFR-512.onnx",
+      "restore_visibility": 0.8,
+      "codeformer_weight": 0.8,
+      "color_match_strength": 0.85,
+      "occlusion_protect": true,
+      "target_bbox_hint": ""
+    },
+    "_meta": {
+      "title": "金字塔无痕换脸精修 (目标 #1)"
+    }
+  },
+  "save_out": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "filename_prefix": "cs_v3_swap",
+      "images": ["v2_pro_swap_0", 0]
+    },
+    "_meta": {
+      "title": "导出无痕换脸成图"
+    }
+  }
+}

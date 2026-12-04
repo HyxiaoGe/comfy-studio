@@ -1,5 +1,10 @@
-# Generated outputs (images, videos, concat lists, sqlite db)
+# Generated outputs, local storage, sqlite dbs
 outputs/
+data/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
 
 # Secrets / Environment variables
 .env
@@ -8,15 +13,19 @@ outputs/
 
 # Frontend dependencies & build artifacts
 frontend/node_modules/
-web/dist/
+frontend/dist/
+web/
 
-# Python
+# Python & uv
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
 .venv/
 venv/
+backend/.venv/
+.pytest_cache/
+.ruff_cache/
 
 # macOS / Editors
 .DS_Store
