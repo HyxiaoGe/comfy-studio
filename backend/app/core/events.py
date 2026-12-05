@@ -42,7 +42,7 @@ async def subscribe_task_events(task_id: str) -> AsyncGenerator[dict[str, Any], 
         await pubsub.subscribe(channel)
         try:
             while True:
-                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=10.0)
+                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=3.0)
                 if msg and msg.get("data"):
                     yield json.loads(msg["data"])
                 else:

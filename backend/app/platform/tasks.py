@@ -310,6 +310,12 @@ async def stream_task_events(
 
         async for evt in subscribe_task_events(task_id):
             if evt.get("type") == "ping":
+                async with get_session_factory()() as poll_db:
+                    latest = await poll_db.get(Task, task_id)
+                    if latest and latest.status in ("succeeded", "failed", "canceled"):
+                        snap = serialize_task(latest).model_dump(mode="json")
+                        yield f"data: {json.dumps(snap, ensure_ascii=False)}\n\n"
+                        return
                 yield ": ping\n\n"
                 continue
             yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"

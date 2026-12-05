@@ -18,7 +18,8 @@ async def execute_platform_task(ctx: dict[str, Any], task_id: str) -> None:
 
 async def startup(ctx: dict[str, Any]) -> None:
     del ctx
-    await init_db()
+    if get_settings().database_url.startswith("sqlite"):
+        await init_db()
     register_all_module_handlers()
 
 

@@ -10,6 +10,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: self-hosted
+    env:
+      PATH: /home/heyanxiao/.local/bin:/home/heyanxiao/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -31,4 +33,12 @@ jobs:
           git fetch origin main
           git reset --hard origin/main
           docker compose up -d --build
+          for i in $(seq 1 30); do
+            if docker exec comfy-studio wget -qO- http://127.0.0.1/health >/dev/null 2>&1; then
+              echo "Comfy Studio V3 containers healthy!"
+              break
+            fi
+            sleep 2
+          done
+          docker exec comfy-studio wget -qO- http://127.0.0.1/health
           docker image prune -f
