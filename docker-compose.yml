@@ -1,48 +1,15 @@
 services:
-  minio:
-    image: minio/minio:latest
-    container_name: comfy-studio-minio
-    command: server /data --console-address ":9001"
-    env_file: .env
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin_change_me}
-    volumes:
-      - comfy_studio_minio_data:/data
-    mem_limit: 256m
-    restart: unless-stopped
-    networks:
-      - middleware_default
-
-  minio-init:
-    image: minio/mc:latest
-    container_name: comfy-studio-minio-init
-    depends_on:
-      - minio
-    env_file: .env
-    entrypoint: >
-      /bin/sh -c "
-      until mc alias set local http://comfy-studio-minio:9000 $${MINIO_ROOT_USER:-minioadmin} $${MINIO_ROOT_PASSWORD:-minioadmin_change_me}; do
-        sleep 2;
-      done;
-      mc mb --ignore-existing local/$${S3_BUCKET_NAME:-studio-media};
-      exit 0;
-      "
-    restart: "no"
-    networks:
-      - middleware_default
-
   api:
     build:
       context: .
       dockerfile: backend/Dockerfile
     container_name: comfy-studio-api
-    depends_on:
-      - minio
     env_file: .env
     environment:
-      STORAGE_BACKEND: s3
-      S3_ENDPOINT_URL: http://comfy-studio-minio:9000
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /app/data/storage
+    volumes:
+      - comfy_studio_media:/app/data/storage
     healthcheck:
       test:
         [
@@ -73,12 +40,12 @@ services:
     depends_on:
       api:
         condition: service_healthy
-      minio:
-        condition: service_started
     env_file: .env
     environment:
-      STORAGE_BACKEND: s3
-      S3_ENDPOINT_URL: http://comfy-studio-minio:9000
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /app/data/storage
+    volumes:
+      - comfy_studio_media:/app/data/storage
     mem_limit: 512m
     restart: unless-stopped
     networks:
@@ -101,7 +68,7 @@ services:
       - middleware_default
 
 volumes:
-  comfy_studio_minio_data:
+  comfy_studio_media:
 
 networks:
   middleware_default:
