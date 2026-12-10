@@ -240,6 +240,11 @@ async def delete_task_endpoint(
     inp = task.input_json or {}
     if isinstance(inp.get("target_asset_id"), str):
         candidate_assets.add(inp["target_asset_id"])
+    if isinstance(inp.get("source_asset_id"), str):
+        candidate_assets.add(inp["source_asset_id"])
+    for sid in inp.get("source_asset_ids") or []:
+        if isinstance(sid, str):
+            candidate_assets.add(sid)
     for m in inp.get("mappings") or []:
         if isinstance(m, dict):
             if isinstance(m.get("source_asset_id"), str):
@@ -269,6 +274,11 @@ async def delete_task_endpoint(
         oinp = ot.input_json or {}
         if isinstance(oinp.get("target_asset_id"), str):
             still_used.add(oinp["target_asset_id"])
+        if isinstance(oinp.get("source_asset_id"), str):
+            still_used.add(oinp["source_asset_id"])
+        for sid in oinp.get("source_asset_ids") or []:
+            if isinstance(sid, str):
+                still_used.add(sid)
         for m in oinp.get("mappings") or []:
             if isinstance(m, dict):
                 if isinstance(m.get("source_asset_id"), str):

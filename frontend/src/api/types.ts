@@ -94,6 +94,13 @@ export interface TaskItem {
     height?: number;
     mappings_count?: number;
     face_restore_model?: string;
+    theme_id?: string;
+    theme_title?: string;
+    seed?: number;
+    aspect_ratio?: 'cinema' | 'portrait';
+    gender_style?: 'female' | 'male';
+    subtitle_zh?: string;
+    subtitle_en?: string;
   };
   result_asset_id: string | null;
   result_url: string | null;
@@ -185,4 +192,40 @@ export interface OnlineGallerySearchResponse {
   page: number;
   total: number;
   items: OnlineGalleryItem[];
+}
+
+export type GenderStyle = 'female' | 'male';
+export type AspectChoice = 'cinema' | 'portrait';
+
+export interface SubtitleLine {
+  zh: string;
+  en: string;
+}
+
+export interface UniverseTheme {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  badge: string;
+  accent: string;
+  default_aspect: AspectChoice;
+  sample_subtitles: SubtitleLine[];
+}
+
+export interface UniverseJobCreateRequest {
+  theme_id: string;
+  custom_prompt?: string;
+  gender_style: GenderStyle;
+  aspect_ratio: AspectChoice;
+  identity_id?: string;
+  source_asset_id?: string;
+  source_asset_ids?: string[];
+  cinema_letterbox: boolean;
+  enable_subtitle: boolean;
+  custom_subtitle_zh?: string;
+  custom_subtitle_en?: string;
+  likeness_boost?: number;
+  seed?: number | null;
+  provider?: ProviderChoice;
 }

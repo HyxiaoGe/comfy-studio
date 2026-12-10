@@ -93,7 +93,11 @@ export default function TasksDrawer({ open, onClose, onSelectTask }: Props) {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-200 truncate">
-                      {t.module === 'face_swap' ? '图片 AI 换脸' : t.module}
+                      {t.module === 'universe'
+                        ? `平行宇宙 · ${t.output_json?.theme_title || '剧照'}`
+                        : t.module === 'face_swap'
+                          ? '图片 AI 换脸'
+                          : t.module}
                     </span>
                     {t.status === 'succeeded' && (
                       <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">

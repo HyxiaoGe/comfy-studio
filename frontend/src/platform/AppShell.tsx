@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Clapperboard,
   Cpu,
+  Dices,
   Eraser,
   Film,
   Globe,
@@ -28,9 +29,16 @@ interface Props {
 
 const NAV_ITEMS = [
   {
+    to: '/universe',
+    label: '平行宇宙写真',
+    badge: '高可玩',
+    badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-500/35',
+    icon: Dices,
+  },
+  {
     to: '/face-swap',
     label: '图片 AI 换脸',
-    badge: 'MVP',
+    badge: 'V2.3',
     badgeColor: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30',
     icon: Sparkles,
   },

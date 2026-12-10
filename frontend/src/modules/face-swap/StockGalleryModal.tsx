@@ -21,7 +21,12 @@ export type GalleryTargetSlot = 'source' | 'source_append' | 'target';
 interface Props {
   slot: GalleryTargetSlot;
   onClose: () => void;
-  onImported: (asset: MediaAsset, displayTitle: string, slot: GalleryTargetSlot) => void;
+  onImported: (
+    asset: MediaAsset,
+    displayTitle: string,
+    slot: GalleryTargetSlot,
+    gender?: string,
+  ) => void;
 }
 
 const ONLINE_QUICK_TAGS = [
@@ -89,11 +94,11 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
       setImportingId(item.id);
       setErrMsg(null);
       const asset = await studioApi.importGalleryPreset(item.id);
-      return { asset, title: item.title };
+      return { asset, title: item.title, gender: item.gender };
     },
-    onSuccess: ({ asset, title }) => {
+    onSuccess: ({ asset, title, gender }) => {
       setImportingId(null);
-      onImported(asset, title, slot);
+      onImported(asset, title, slot, gender);
       onClose();
     },
     onError: (e: Error) => {

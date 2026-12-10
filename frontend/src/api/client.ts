@@ -9,6 +9,8 @@ import type {
   ProvidersStatusResponse,
   RuntimeSettings,
   TaskItem,
+  UniverseJobCreateRequest,
+  UniverseTheme,
 } from './types';
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -136,6 +138,16 @@ export const studioApi = {
 
   submitFaceSwapJob: (payload: FaceSwapJobCreateRequest) =>
     requestJson<TaskItem>('/api/v1/modules/face-swap/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listUniverseThemes: () =>
+    requestJson<UniverseTheme[]>('/api/v1/modules/universe/themes'),
+
+  submitUniverseJob: (payload: UniverseJobCreateRequest) =>
+    requestJson<TaskItem>('/api/v1/modules/universe/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

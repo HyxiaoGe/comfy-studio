@@ -19,6 +19,7 @@ from app.modules.face_swap.workflow_builder import (
     build_reactor_faceswap_workflow,
 )
 from app.modules.registry import register_all_module_handlers
+from app.modules.universe.workflow_builder import build_universe_comfy_workflow
 from app.platform.gallery import translate_portrait_query, validate_allowed_gallery_url
 
 
@@ -81,6 +82,25 @@ def test_facefusion_v2_workflow_builder() -> None:
     swap1 = wf["v2_pro_swap_1"]
     assert swap1["inputs"]["target_image"] == ["v2_pro_swap_0", 0]
     assert wf["save_out"]["inputs"]["images"] == ["v2_pro_swap_1", 0]
+
+
+def test_universe_chained_workflow_builder() -> None:
+    wf = build_universe_comfy_workflow(
+        checkpoint_name="Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
+        positive_prompt="cinematic 1990s Hong Kong neon portrait",
+        width=1152,
+        height=896,
+        seed=1994,
+        source_comfy_images=["a1.png", "a2.png"],
+        use_v2_pro=True,
+        likeness_boost=0.56,
+    )
+    assert wf["ckpt"]["inputs"]["ckpt_name"] == "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors"
+    assert wf["decode"]["class_type"] == "VAEDecode"
+    assert wf["uni_src_batch_1"]["class_type"] == "ImageBatch"
+    assert wf["face_lock"]["class_type"] == "StudioFaceFusionProSwap"
+    assert wf["face_lock"]["inputs"]["target_image"] == ["decode", 0]
+    assert wf["save_out"]["inputs"]["images"] == ["face_lock", 0]
 
 
 def test_multi_face_reactor_workflow_builder() -> None:
@@ -288,13 +308,43 @@ async def test_platform_and_mock_faceswap_e2e(
         )
         assert cached_resp.status_code == 304
 
+        # 6.5 Verify Parallel Universe themes & mock job with cinema letterbox + bilingual subtitle
+        th_resp = await client.get("/api/v1/modules/universe/themes")
+        assert th_resp.status_code == 200
+        assert len(th_resp.json()) >= 10
+
+        uni_resp = await client.post(
+            "/api/v1/modules/universe/jobs",
+            json={
+                "theme_id": "imperial_throne",
+                "gender_style": "male",
+                "aspect_ratio": "cinema",
+                "identity_id": identity["id"],
+                "cinema_letterbox": True,
+                "enable_subtitle": True,
+                "provider": "local_mock",
+            },
+        )
+        assert uni_resp.status_code == 201
+        uni_tid = uni_resp.json()["id"]
+        uni_done = None
+        for _ in range(30):
+            ut = (await client.get(f"/api/v1/platform/tasks/{uni_tid}")).json()
+            if ut["status"] in ("succeeded", "failed"):
+                uni_done = ut
+                break
+            await asyncio.sleep(0.1)
+        assert uni_done is not None and uni_done["status"] == "succeeded"
+        assert uni_done["output_json"]["theme_id"] == "imperial_throne"
+        assert (await client.get(uni_done["result_url"])).status_code == 200
+
         # 7. Verify One-Click Privacy Purge preserves saved Identity by default, then wipes all
         purge1 = await client.post(
             "/api/v1/platform/privacy/purge", json={"include_identities": False}
         )
         assert purge1.status_code == 200
         p1 = purge1.json()
-        assert p1["deleted_tasks"] == 1
+        assert p1["deleted_tasks"] == 2
         # target + result (+ imported gallery preset) wiped; source kept for Identity
         assert p1["deleted_assets"] >= 2
         assert len((await client.get("/api/v1/platform/identities")).json()) == 1
