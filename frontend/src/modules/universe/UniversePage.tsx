@@ -116,6 +116,33 @@ export default function UniversePage() {
     addSourceAssets([namedAsset], append);
   };
 
+  const bindTaskSSE = (task: Awaited<ReturnType<typeof studioApi.submitUniverseJob>>) => {
+    setErrorBanner(null);
+    setCurrentTask(task);
+    sseCleanupRef.current?.();
+    sseCleanupRef.current = subscribeTaskSSE(
+      task.id,
+      async (updated) => {
+        setCurrentTask(updated);
+        if (updated.status === 'succeeded') {
+          await qc.invalidateQueries({ queryKey: ['universe-recent-tasks'] });
+          await qc.invalidateQueries({ queryKey: ['tasks-history'] });
+        } else if (updated.status === 'failed') {
+          setErrorBanner(updated.error_message || '平行宇宙生成失败');
+          await qc.invalidateQueries({ queryKey: ['universe-recent-tasks'] });
+        }
+      },
+      async () => {
+        try {
+          const latest = await studioApi.getTask(task.id);
+          setCurrentTask(latest);
+        } catch {
+          // ignore
+        }
+      },
+    );
+  };
+
   const launchUniverseMut = useMutation({
     mutationFn: async (override?: {
       themeId?: string;
@@ -123,7 +150,7 @@ export default function UniversePage() {
       forcePresetMode?: boolean;
     }) => {
       if (!activeSource) {
-        throw new Error('请先在左上角上传你的照片，或从免版权图库选一位主角');
+        throw new Error('请先选择一位主角，或直接点击「🎲 全随机盲盒」同时随机人物与片场');
       }
       const useCustom = !override?.forcePresetMode && mode === 'custom';
       if (useCustom && !customPrompt.trim()) {
@@ -146,55 +173,76 @@ export default function UniversePage() {
         custom_subtitle_zh: customSubtitleZh.trim(),
       });
     },
-    onSuccess: (task) => {
-      setErrorBanner(null);
-      setCurrentTask(task);
-      sseCleanupRef.current?.();
-      sseCleanupRef.current = subscribeTaskSSE(
-        task.id,
-        async (updated) => {
-          setCurrentTask(updated);
-          if (updated.status === 'succeeded') {
-            await qc.invalidateQueries({ queryKey: ['universe-recent-tasks'] });
-            await qc.invalidateQueries({ queryKey: ['tasks-history'] });
-          } else if (updated.status === 'failed') {
-            setErrorBanner(updated.error_message || '平行宇宙生成失败');
-            await qc.invalidateQueries({ queryKey: ['universe-recent-tasks'] });
-          }
-        },
-        async () => {
-          try {
-            const latest = await studioApi.getTask(task.id);
-            setCurrentTask(latest);
-          } catch {
-            // ignore
-          }
-        },
-      );
+    onSuccess: bindTaskSSE,
+    onError: (e: Error) => setErrorBanner(e.message),
+  });
+
+  const randomGachaMut = useMutation({
+    mutationFn: async () => {
+      const [allPresets, allThemes] = await Promise.all([
+        qc.ensureQueryData({
+          queryKey: ['gallery-presets'],
+          queryFn: studioApi.listGalleryPresets,
+        }),
+        themes.length > 0
+          ? Promise.resolve(themes)
+          : qc.ensureQueryData({
+              queryKey: ['universe-themes'],
+              queryFn: studioApi.listUniverseThemes,
+            }),
+      ]);
+
+      const celebPool = allPresets.filter((p) => p.role === 'source');
+      if (celebPool.length === 0 || allThemes.length === 0) {
+        throw new Error('内置名人卡池或平行宇宙主题尚未就绪');
+      }
+
+      const filteredCelebs =
+        celebPool.length > 1 && activeSource
+          ? celebPool.filter((c) => c.title !== activeSource.label)
+          : celebPool;
+      const pickedCeleb =
+        filteredCelebs[Math.floor(Math.random() * filteredCelebs.length)] ?? celebPool[0];
+
+      const filteredThemes =
+        allThemes.length > 1
+          ? allThemes.filter((t) => t.id !== selectedThemeId)
+          : allThemes;
+      const pickedTheme: UniverseTheme =
+        filteredThemes[Math.floor(Math.random() * filteredThemes.length)] ?? allThemes[0];
+
+      const nextGender = pickedCeleb.gender === 'female' ? 'female' : 'male';
+
+      const asset = await studioApi.importGalleryPreset(pickedCeleb.id);
+      const namedAsset: MediaAsset = { ...asset, filename: `${pickedCeleb.title}.jpg` };
+      addSourceAssets([namedAsset], false);
+      setGenderStyle(nextGender);
+      selectTheme(pickedTheme.id, pickedTheme.default_aspect);
+      setCustomSubtitleZh('');
+
+      return studioApi.submitUniverseJob({
+        theme_id: pickedTheme.id,
+        custom_prompt: '',
+        gender_style: nextGender,
+        aspect_ratio: pickedTheme.default_aspect,
+        source_asset_id: asset.id,
+        source_asset_ids: [asset.id],
+        cinema_letterbox: cinemaLetterbox,
+        enable_subtitle: enableSubtitle,
+        custom_subtitle_zh: '',
+      });
     },
+    onSuccess: bindTaskSSE,
     onError: (e: Error) => setErrorBanner(e.message),
   });
 
   const handleRandomGacha = () => {
-    if (!activeSource) {
-      setGallerySlot('source');
-      return;
-    }
-    if (themes.length === 0) return;
-    const pool =
-      themes.length > 1 ? themes.filter((t) => t.id !== selectedThemeId) : themes;
-    const picked: UniverseTheme = pool[Math.floor(Math.random() * pool.length)];
-    selectTheme(picked.id, picked.default_aspect);
-    setCustomSubtitleZh('');
-    launchUniverseMut.mutate({
-      themeId: picked.id,
-      aspect: picked.default_aspect,
-      forcePresetMode: true,
-    });
+    randomGachaMut.mutate();
   };
 
   const isRunning =
     launchUniverseMut.isPending ||
+    randomGachaMut.isPending ||
     currentTask?.status === 'queued' ||
     currentTask?.status === 'running';
 
@@ -558,10 +606,10 @@ export default function UniversePage() {
               disabled={isRunning}
               onClick={handleRandomGacha}
               className="col-span-4 inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-3 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-45 transition cursor-pointer"
-              title="随机抽一个平行宇宙片场直接开拍"
+              title="无需选人，同时随机抽取一位热梗名人 + 随机平行宇宙片场直接开拍"
             >
               <Dices className="h-4 w-4 text-amber-300" />
-              随机盲盒
+              全随机盲盒
             </button>
           </div>
         </section>
@@ -593,14 +641,22 @@ export default function UniversePage() {
             </div>
 
             {resultUrl && !isRunning && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRandomGacha}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 transition cursor-pointer"
+                >
+                  <Dices className="h-3.5 w-3.5 text-amber-300" />
+                  再抽全随机盲盒
+                </button>
                 <button
                   type="button"
                   onClick={() => launchUniverseMut.mutate(undefined)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/25 transition cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
-                  同宇宙换个姿势再拍一张
+                  同角色换姿势重拍
                 </button>
                 <a
                   href={resultUrl}
@@ -608,7 +664,7 @@ export default function UniversePage() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 transition"
                 >
                   <Download className="h-3.5 w-3.5 text-emerald-400" />
-                  保存高清剧照
+                  保存剧照
                 </a>
               </div>
             )}
@@ -635,7 +691,7 @@ export default function UniversePage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-2.5 text-xs font-bold text-slate-950 shadow-lg shadow-amber-500/20 hover:brightness-110 transition cursor-pointer"
                 >
                   <Dices className="h-4 w-4" />
-                  {activeSource ? '手气不错 · 随机抽一张平行宇宙剧照' : '先挑一位主角开启盲盒穿越'}
+                  一键全随机盲盒（随机名人 × 随机平行宇宙）
                 </button>
               </div>
             ) : (
