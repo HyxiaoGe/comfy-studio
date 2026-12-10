@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import random
+from typing import Any
 
 import httpx
 from PIL import Image, ImageDraw
@@ -32,33 +33,114 @@ MODULE_NAME = "universe"
 TASK_TYPE_PORTRAIT = "portrait_generate"
 
 
-async def _pick_sdxl_checkpoint(comfy_url: str, network_mode: str) -> str:
-    default_ckpt = "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors"
+async def _probe_universe_models(comfy_url: str, network_mode: str) -> dict[str, Any]:
+    """Probe SDXL checkpoint + optional InstantID bone-structure models on ComfyUI."""
+    info: dict[str, Any] = {
+        "ckpt_name": "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
+        "use_instantid": False,
+        "instantid_file": "ip-adapter.bin",
+        "instantid_controlnet": "instantid-controlnet-sdxl.safetensors",
+    }
     try:
-        client = ComfyUIClient(comfy_url, network_mode)
-        del client
+        ComfyUIClient(comfy_url, network_mode)
+        base = comfy_url.rstrip("/")
         async with httpx.AsyncClient(timeout=4.0) as http:
-            resp = await http.get(f"{comfy_url.rstrip('/')}/object_info/CheckpointLoaderSimple")
-            if resp.status_code == 200:
+            ckpt_r, iid_r, cn_r, adv_r = await asyncio.gather(
+                http.get(f"{base}/object_info/CheckpointLoaderSimple"),
+                http.get(f"{base}/object_info/InstantIDModelLoader"),
+                http.get(f"{base}/object_info/ControlNetLoader"),
+                http.get(f"{base}/object_info/ApplyInstantIDAdvanced"),
+                return_exceptions=True,
+            )
+
+            if isinstance(ckpt_r, httpx.Response) and ckpt_r.status_code == 200:
                 ckpts = (
-                    resp.json()
+                    ckpt_r.json()
                     .get("CheckpointLoaderSimple", {})
                     .get("input", {})
                     .get("required", {})
                     .get("ckpt_name", [[]])[0]
                 )
                 if isinstance(ckpts, list) and ckpts:
+                    picked_ckpt = str(ckpts[0])
                     for pref in ("juggernaut", "realvis", "xl"):
-                        for c in ckpts:
-                            if pref in str(c).lower():
-                                return str(c)
-                    return str(ckpts[0])
+                        match = next((str(c) for c in ckpts if pref in str(c).lower()), None)
+                        if match:
+                            picked_ckpt = match
+                            break
+                    info["ckpt_name"] = picked_ckpt
+
+            if (
+                isinstance(iid_r, httpx.Response)
+                and iid_r.status_code == 200
+                and isinstance(cn_r, httpx.Response)
+                and cn_r.status_code == 200
+                and isinstance(adv_r, httpx.Response)
+                and adv_r.status_code == 200
+                and "ApplyInstantIDAdvanced" in adv_r.json()
+            ):
+                iid_files = (
+                    iid_r.json()
+                    .get("InstantIDModelLoader", {})
+                    .get("input", {})
+                    .get("required", {})
+                    .get("instantid_file", [[]])[0]
+                )
+                cn_files = (
+                    cn_r.json()
+                    .get("ControlNetLoader", {})
+                    .get("input", {})
+                    .get("required", {})
+                    .get("control_net_name", [[]])[0]
+                )
+                iid_cn = next(
+                    (str(c) for c in (cn_files or []) if "instantid" in str(c).lower()),
+                    None,
+                )
+                if isinstance(iid_files, list) and iid_files and iid_cn:
+                    info["use_instantid"] = True
+                    info["instantid_file"] = str(iid_files[0])
+                    info["instantid_controlnet"] = iid_cn
     except Exception:  # noqa: BLE001
         pass
-    return default_ckpt
+    return info
 
 
-def _render_mock_universe_scene(source_bytes: bytes, width: int, height: int, seed: int) -> bytes:
+def _build_medium_shot_kps_canvas_sync(
+    ref_face_640_png: bytes, width: int, height: int, seed: int
+) -> bytes:
+    """
+    Place the 640x640 uniform portrait crop onto a (width x height) composition canvas at
+    golden-ratio medium-shot head scale (~46% of min-side) with subtle rule-of-thirds & tilt
+    variation per seed so InstantID generates the true skull/hairline while varying poses!
+    """
+    rng = random.Random(seed)
+    canvas = Image.new("RGB", (width, height), color=(38, 38, 42))
+    with Image.open(io.BytesIO(ref_face_640_png)) as im:
+        rgb = im.convert("RGB")
+
+    tilt_deg = rng.uniform(-4.5, 4.5)
+    if abs(tilt_deg) > 0.4:
+        rgb = rgb.rotate(tilt_deg, resample=Image.Resampling.BICUBIC, expand=False)
+
+    scale_factor = rng.uniform(0.45, 0.50) if width >= height else rng.uniform(0.47, 0.52)
+    head_side = int(round(min(width, height) * scale_factor))
+    resized = rgb.resize((head_side, head_side), Image.Resampling.LANCZOS)
+
+    x_jitter = int(round(width * rng.uniform(-0.045, 0.045)))
+    y_ratio = rng.uniform(0.075, 0.115) if width >= height else rng.uniform(0.085, 0.125)
+    px = max(0, min(width - head_side, (width - head_side) // 2 + x_jitter))
+    py = max(0, min(height - head_side, int(round(height * y_ratio))))
+
+    canvas.paste(resized, (px, py))
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _render_mock_universe_scene(
+    source_bytes: bytes, width: int, height: int, seed: int
+) -> bytes:
     """Offline mock renderer for unit tests & no-GPU dev previews."""
     rng = random.Random(seed)
     base = Image.new(
@@ -133,7 +215,9 @@ async def _load_source_items(
     return asset_ids, items
 
 
-async def submit_universe_job(db: AsyncSession, user: User, body: UniverseJobCreate) -> TaskRead:
+async def submit_universe_job(
+    db: AsyncSession, user: User, body: UniverseJobCreate
+) -> TaskRead:
     if not (body.identity_id or body.source_asset_id or body.source_asset_ids):
         raise ValueError("请先选择或上传源人脸 A")
 
@@ -162,7 +246,7 @@ async def _handle_universe_task(ctx: TaskExecutionContext) -> TaskExecutionResul
     seed = int(req.seed or random.randint(10_000_000, 999_999_999))
     width, height = (1152, 896) if req.aspect_ratio == "cinema" else (896, 1152)
 
-    await ctx.update_progress(8, "正在加载人物特征与构思平行宇宙镜头")
+    await ctx.update_progress(8, "正在提取主角骨相特征与构思平行宇宙镜头")
     asset_ids, source_items = await _load_source_items(ctx.db, req)
 
     sdxl_prompt, theme_title, sub_zh, sub_en = await resolve_universe_prompt_and_subtitle(
@@ -190,29 +274,48 @@ async def _handle_universe_task(ctx: TaskExecutionContext) -> TaskExecutionResul
         if not (probe.get("v2_pro_ready") or probe.get("reactor_ready")):
             raise RuntimeError("3060 ComfyUI 未检测到 V2.3 锁脸节点")
 
-        ckpt_name = await _pick_sdxl_checkpoint(rt.lan_comfyui_url, rt.network_mode)
-        await ctx.update_progress(18, f"正在上传 {len(source_items)} 张源人脸特征至 3060")
+        uni_models = await _probe_universe_models(rt.lan_comfyui_url, rt.network_mode)
+        await ctx.update_progress(18, "正在同步主角骨相与发型特征至 3060")
 
         uploaded_names: list[str] = []
+        kps_up_name: str | None = None
         try:
+            first_ref_png = b""
             for idx, item in enumerate(source_items):
                 ref_png = await asyncio.to_thread(_prepare_uniform_ref_png_sync, item)
-                up_name = await client.upload_image(f"uni_ref_{idx}.png", ref_png, "image/png")
+                if idx == 0:
+                    first_ref_png = ref_png
+                up_name = await client.upload_image(
+                    f"uni_ref_{idx}.png", ref_png, "image/png"
+                )
                 uploaded_names.append(up_name)
 
+            if uni_models["use_instantid"] and first_ref_png:
+                kps_png = await asyncio.to_thread(
+                    _build_medium_shot_kps_canvas_sync, first_ref_png, width, height, seed
+                )
+                kps_up_name = await client.upload_image(
+                    "uni_kps_guide.png", kps_png, "image/png"
+                )
+                uploaded_names.append(kps_up_name)
+
             workflow = build_universe_comfy_workflow(
-                checkpoint_name=ckpt_name,
+                checkpoint_name=uni_models["ckpt_name"],
                 positive_prompt=sdxl_prompt,
                 width=width,
                 height=height,
                 seed=seed,
                 steps=22,
-                cfg=5.5,
-                source_comfy_images=uploaded_names,
+                cfg=3.7 if uni_models["use_instantid"] else 5.2,
+                source_comfy_images=uploaded_names[: len(source_items)],
+                kps_guide_comfy_image=kps_up_name,
+                use_instantid=bool(uni_models["use_instantid"]),
+                instantid_file=uni_models["instantid_file"],
+                instantid_controlnet=uni_models["instantid_controlnet"],
                 use_v2_pro=bool(probe.get("v2_pro_ready")),
                 likeness_boost=req.likeness_boost,
             )
-            await ctx.update_progress(28, f"正在穿越「{theme_title}」平行宇宙...")
+            await ctx.update_progress(28, f"正在穿越「{theme_title}」平行宇宙（骨相+五官双锁）...")
             raw_scene_bytes, _ = await client.execute_workflow_for_image(
                 workflow, progress_cb=ctx.update_progress, timeout_sec=180.0
             )

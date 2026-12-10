@@ -14,7 +14,8 @@ DEFAULT_NEGATIVE_PROMPT = (
     "cartoon, anime, 3d render, cgi, plastic skin, doll, illustration, watermark, text, logo, "
     "signature, blurry face, sunglasses, visor covering eyes, mask covering face, "
     "helmet visor down opaque, hands covering face, hair covering eyes, extreme side profile, "
-    "back of head, multiple people, crowd, two heads, deformed, cross-eyed, bad anatomy, disfigured"
+    "back of head, multiple people, crowd, two heads, deformed, cross-eyed, bad anatomy, "
+    "disfigured, overexposed, harsh contrast, deep fried, sunburn"
 )
 
 UNIVERSE_THEMES: list[dict[str, Any]] = [
@@ -28,17 +29,15 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "default_aspect": "cinema",
         "prompt_female": (
             "cinematic 1990s Wong Kar-wai Hong Kong movie still, medium close-up shot of a solo "
-            "young East Asian woman in a vintage black leather jacket leaning by a rain-streaked "
-            "neon diner window at night, looking toward camera at a gentle three-quarter angle, "
-            "moody emerald green and warm amber neon reflections on skin, 35mm Kodak Vision3 film"
-            " grain, anamorphic bokeh, clear unobstructed face"
+            "woman in a vintage black leather jacket leaning by a rain-streaked neon diner window "
+            "at night, looking toward camera, moody emerald green and warm amber neon reflections "
+            "on skin, 35mm Kodak Vision3 film grain, anamorphic bokeh, clear unobstructed face"
         ),
         "prompt_male": (
             "cinematic 1990s Wong Kar-wai Hong Kong movie still, medium close-up shot of a solo "
-            "young East Asian man in a retro trench coat and white shirt leaning by a rain-"
-            "streaked neon diner window at night, looking toward camera at a gentle three-quarter"
-            " angle, moody emerald green and warm amber neon reflections on skin, 35mm Kodak "
-            "Vision3 film grain, anamorphic bokeh, clear unobstructed face"
+            "man in a retro trench coat and white shirt leaning by a rain-streaked neon diner "
+            "window at night, looking toward camera, moody emerald green and warm amber neon "
+            "reflections on skin, 35mm Kodak Vision3 film grain, anamorphic bokeh, clear face"
         ),
         "subtitles": [
             {
@@ -64,18 +63,16 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-amber-500/25 to-rose-500/20 border-amber-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "epic historical cinema film still, medium shot of a solo regal East Asian empress "
-            "sitting on an ornate carved golden dragon throne inside the Forbidden City palace "
-            "hall, wearing intricate imperial crimson and gold embroidered phoenix robes, facing "
-            "camera with calm supreme authority, dramatic golden morning sunbeams through incense"
-            " smoke, ARRI Alexa 65mm, ultra detailed, clear face"
+            "epic historical cinema film still, medium shot of a solo regal empress sitting on an "
+            "ornate carved golden dragon throne inside the Forbidden City palace hall, wearing "
+            "intricate imperial crimson and gold embroidered phoenix robes, facing camera with "
+            "calm supreme authority, soft golden morning sunlight through palace hall, ARRI Alexa"
         ),
         "prompt_male": (
-            "epic historical cinema film still, medium shot of a solo regal East Asian emperor "
-            "sitting on an ornate carved golden dragon throne inside the Forbidden City palace "
-            "hall, wearing intricate imperial golden yellow embroidered dragon robes, facing "
-            "camera with calm supreme authority, dramatic golden morning sunbeams through incense"
-            " smoke, ARRI Alexa 65mm, ultra detailed, clear face"
+            "epic historical cinema film still, medium shot of a solo regal emperor sitting on an "
+            "ornate carved golden dragon throne inside the Forbidden City palace hall, wearing "
+            "intricate imperial golden yellow embroidered dragon robes, facing camera with calm "
+            "supreme authority, soft golden morning sunlight through palace hall, ARRI Alexa 65mm"
         ),
         "subtitles": [
             {
@@ -138,18 +135,16 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-fuchsia-500/25 to-cyan-500/20 border-fuchsia-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "cinematic Blade Runner 2049 movie frame, medium close-up portrait of a solo East "
-            "Asian female cyberpunk netrunner standing on a rain-slicked futuristic rooftop, "
-            "wearing a sleek dark techwear high-collar jacket with subtle glowing cyan collar "
-            "trim, looking directly at camera, magenta and electric blue hologram bokeh city "
-            "skyline behind, realistic wet skin texture, clear unobstructed face"
+            "cinematic Blade Runner 2049 movie frame, medium close-up portrait of a solo female "
+            "cyberpunk netrunner standing on a rain-slicked futuristic rooftop, wearing a sleek "
+            "dark techwear high-collar jacket with subtle glowing cyan collar trim, looking at "
+            "camera, magenta and electric blue hologram bokeh city skyline behind, natural skin"
         ),
         "prompt_male": (
-            "cinematic Blade Runner 2049 movie frame, medium close-up portrait of a solo East "
-            "Asian male cyberpunk netrunner standing on a rain-slicked futuristic rooftop, "
-            "wearing a sleek dark techwear high-collar jacket with subtle glowing cyan collar "
-            "trim, looking directly at camera, magenta and electric blue hologram bokeh city "
-            "skyline behind, realistic wet skin texture, clear unobstructed face"
+            "cinematic Blade Runner 2049 movie frame, medium close-up portrait of a solo male "
+            "cyberpunk netrunner standing on a rain-slicked futuristic rooftop, wearing a sleek "
+            "dark techwear high-collar jacket with subtle glowing cyan collar trim, looking at "
+            "camera, magenta and electric blue hologram bokeh city skyline behind, natural skin"
         ),
         "subtitles": [
             {
@@ -171,18 +166,16 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-teal-500/25 to-emerald-500/20 border-teal-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "Ang Lee wuxia cinema masterpiece still, medium shot of a solo East Asian swordswoman"
-            " in flowing ivory and slate-blue traditional silk martial arts robes standing in a "
-            "misty green bamboo forest in light rain, holding an ancientjian sword hilt, hair "
-            "tied back neatly with stray wisps, looking at camera with serene fierce eyes, soft "
-            "atmospheric fog, 35mm cinema lens, clear unobstructed face"
+            "Ang Lee wuxia cinema masterpiece still, medium shot of a solo swordswoman in flowing "
+            "ivory and slate-blue traditional silk martial arts robes standing in a misty green "
+            "bamboo forest in light rain, holding an ancient sword hilt, looking at camera with "
+            "serene fierce eyes, soft atmospheric fog, 35mm cinema lens, natural film lighting"
         ),
         "prompt_male": (
-            "Ang Lee wuxia cinema masterpiece still, medium shot of a solo East Asian swordsman "
-            "in flowing charcoal and indigo traditional linen martial arts robes standing in a "
-            "misty green bamboo forest in light rain, holding an ancient sword hilt, neat topknot"
-            " hair, looking at camera with calm resolute eyes, soft atmospheric fog, 35mm cinema "
-            "lens, clear unobstructed face"
+            "Ang Lee wuxia cinema masterpiece still, medium shot of a solo swordsman in flowing "
+            "charcoal and indigo traditional linen martial arts robes standing in a misty green "
+            "bamboo forest in light rain, holding an ancient sword hilt, looking at camera with "
+            "calm resolute eyes, soft atmospheric fog, 35mm cinema lens, natural film lighting"
         ),
         "subtitles": [
             {
@@ -336,18 +329,16 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-rose-500/25 to-indigo-500/20 border-rose-400/40",
         "default_aspect": "portrait",
         "prompt_female": (
-            "Hirokazu Kore-eda Japanese cinema portrait still, medium close-up of a solo young "
-            "East Asian woman wearing an elegant navy floral cotton summer yukata at a seaside "
-            "summer festival at night, turning back to look directly at camera with a warm "
-            "nostalgic smile, colorful fireworks blooming in soft night sky bokeh behind, warm "
-            "sparkler glow on clear face, Fujifilm Pro 400H"
+            "Hirokazu Kore-eda Japanese cinema portrait still, medium close-up of a solo woman "
+            "wearing an elegant navy floral cotton summer yukata at a seaside summer festival at "
+            "night, looking directly at camera with a warm nostalgic smile, colorful fireworks "
+            "blooming in soft night sky bokeh behind, soft festival glow, Fujifilm Pro 400H"
         ),
         "prompt_male": (
-            "Hirokazu Kore-eda Japanese cinema portrait still, medium close-up of a solo young "
-            "East Asian man wearing a classic dark indigo cotton summer yukata at a seaside "
-            "summer festival at night, turning to look directly at camera with a gentle calm "
-            "smile, colorful fireworks blooming in soft night sky bokeh behind, warm festival "
-            "lantern glow on clear face, Fujifilm Pro 400H"
+            "Hirokazu Kore-eda Japanese cinema portrait still, medium close-up of a solo man "
+            "wearing a classic dark indigo cotton summer yukata at a seaside summer festival at "
+            "night, looking directly at camera with a gentle calm smile, colorful fireworks "
+            "blooming in soft night sky bokeh behind, soft festival lantern glow, Fujifilm Pro 400H"
         ),
         "subtitles": [
             {
@@ -408,7 +399,7 @@ def pick_theme_subtitle(theme: dict[str, Any]) -> tuple[str, str]:
 
 
 def _local_expand_custom_prompt(idea: str, gender_style: str) -> tuple[str, str, str]:
-    subj = "a solo young East Asian woman" if gender_style == "female" else "a solo young East Asian man"
+    subj = "a solo woman" if gender_style == "female" else "a solo man"
     fragments: list[str] = []
     for zh, en in _CUSTOM_ZH_SCENE_TOKENS:
         if zh in idea:
@@ -461,7 +452,7 @@ async def resolve_universe_prompt_and_subtitle(
     if network_mode == "online" and cfg.deepseek_api_key:
         try:
             assert_url_allowed_for_mode("https://api.deepseek.com/chat/completions", network_mode)
-            gender_word = "solo East Asian woman" if gender_style == "female" else "solo East Asian man"
+            gender_word = "solo woman" if gender_style == "female" else "solo man"
             sys_msg = (
                 "You are a film cinematographer writing SDXL photorealistic movie-still prompts. "
                 "Given a user's scene idea, output strict JSON with keys: "

@@ -92,13 +92,18 @@ def test_universe_chained_workflow_builder() -> None:
         height=896,
         seed=1994,
         source_comfy_images=["a1.png", "a2.png"],
+        kps_guide_comfy_image="kps.png",
+        use_instantid=True,
         use_v2_pro=True,
-        likeness_boost=0.56,
+        likeness_boost=0.68,
     )
     assert wf["ckpt"]["inputs"]["ckpt_name"] == "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors"
+    assert wf["iid_apply"]["class_type"] == "ApplyInstantIDAdvanced"
+    assert wf["sampler"]["inputs"]["model"] == ["iid_apply", 0]
     assert wf["decode"]["class_type"] == "VAEDecode"
     assert wf["uni_src_batch_1"]["class_type"] == "ImageBatch"
     assert wf["face_lock"]["class_type"] == "StudioFaceFusionProSwap"
+    assert wf["face_lock"]["inputs"]["swapper_model"] == "hyperswap_1a_256.onnx"
     assert wf["face_lock"]["inputs"]["target_image"] == ["decode", 0]
     assert wf["save_out"]["inputs"]["images"] == ["face_lock", 0]
 

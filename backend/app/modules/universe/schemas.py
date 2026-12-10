@@ -40,6 +40,6 @@ class UniverseJobCreate(BaseModel):
     custom_subtitle_zh: str = Field(default="", max_length=120)
     custom_subtitle_en: str = Field(default="", max_length=160)
 
-    likeness_boost: float = Field(default=0.56, ge=0.45, le=0.85)
+    likeness_boost: float = Field(default=0.68, ge=0.45, le=0.88)
     seed: int | None = None
     provider: ProviderChoice = "auto"
