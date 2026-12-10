@@ -1,15 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Flame,
   Globe,
-  Library,
   Loader2,
   Search,
   ShieldCheck,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -29,26 +31,39 @@ interface Props {
   ) => void;
 }
 
-const ONLINE_QUICK_TAGS = [
-  { label: '亚洲女生', query: '亚洲女生' },
-  { label: '亚洲男生', query: '亚洲男生' },
-  { label: '商务西装', query: '商务西装' },
-  { label: '街头时尚', query: '街头时尚' },
-  { label: '微笑人像', query: '微笑人像' },
-  { label: '欧美女模', query: '欧美女生' },
-  { label: '欧美男模', query: '欧美男士' },
-  { label: '咖啡日常', query: '咖啡馆日常' },
+const CELEB_QUICK_TAGS = [
+  '周星驰',
+  '刘亦菲',
+  '梁朝伟',
+  '周杰伦',
+  '梅西',
+  '巨石强森',
+  '憨豆先生',
+  '小唐尼',
+  '金凯瑞',
+  '爱因斯坦',
+];
+
+const SCENE_QUICK_TAGS = [
+  '商务西装',
+  '街头时尚',
+  '微笑人像',
+  '咖啡馆日常',
+  '欧美女生',
+  '欧美男士',
 ];
 
 export default function StockGalleryModal({ slot, onClose, onImported }: Props) {
   const qc = useQueryClient();
   const isTargetSlot = slot === 'target';
-  const initialQuery = isTargetSlot ? '街头时尚' : '亚洲女生';
+  const defaultCategory: 'celeb' | 'scene' = isTargetSlot ? 'scene' : 'celeb';
+  const initialQuery = isTargetSlot ? '街头时尚' : '周星驰';
 
   const [tab, setTab] = useState<'offline' | 'online'>('offline');
   const [roleFilter, setRoleFilter] = useState<'recommended' | 'all' | 'source' | 'target'>(
     'recommended',
   );
+  const [onlineCategory, setOnlineCategory] = useState<'celeb' | 'scene'>(defaultCategory);
   const [searchInput, setSearchInput] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery);
   const [page, setPage] = useState(1);
@@ -65,7 +80,7 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
   const { data: presets = [], isLoading: loadingPresets } = useQuery({
     queryKey: ['gallery-presets'],
     queryFn: studioApi.listGalleryPresets,
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60 * 1000,
   });
 
   const {
@@ -73,8 +88,8 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
     isFetching: loadingOnline,
     error: onlineError,
   } = useQuery({
-    queryKey: ['gallery-online', submittedQuery, page],
-    queryFn: () => studioApi.searchOnlineGallery(submittedQuery, page),
+    queryKey: ['gallery-online', onlineCategory, submittedQuery, page],
+    queryFn: () => studioApi.searchOnlineGallery(submittedQuery, page, onlineCategory),
     enabled: tab === 'online' && networkMode === 'online',
     staleTime: 2 * 60 * 1000,
   });
@@ -114,9 +129,9 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
       const asset = await studioApi.importOnlineGalleryImage({
         image_url: item.download_url,
         fallback_url: item.fallback_url,
-        title: item.title,
+        title: item.creator || item.title,
       });
-      return { asset, title: item.title };
+      return { asset, title: item.creator || item.title };
     },
     onSuccess: ({ asset, title }) => {
       setImportingId(null);
@@ -130,6 +145,9 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
   });
 
   const preferredRole = isTargetSlot ? 'target' : 'source';
+  const celebCount = presets.filter((p) => p.role === 'source').length;
+  const tplCount = presets.filter((p) => p.role === 'target').length;
+
   const filteredPresets = presets.filter((p) => {
     if (roleFilter === 'all') return true;
     if (roleFilter === 'recommended') return p.role === preferredRole;
@@ -144,25 +162,23 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
       onClick={() => !busy && onClose()}
     >
       <div
-        className="w-full max-w-4xl rounded-2xl border border-slate-800 bg-[#0c121e] shadow-2xl flex flex-col max-h-[86vh] overflow-hidden"
+        className="w-full max-w-5xl rounded-2xl border border-slate-800 bg-[#0c121e] shadow-2xl flex flex-col max-h-[88vh] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800/80 px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-              <Library className="h-4 w-4" />
+            <div className="h-8 w-8 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400">
+              <Flame className="h-4 w-4" />
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-100">
                 {isTargetSlot
-                  ? '免版权造型与场景底图库 (Target B)'
-                  : slot === 'source_append'
-                    ? '从免版权图库补充源人脸参考 (Source A)'
-                    : '免版权虚拟人像与源脸库 (Source A)'}
+                  ? '场景底图与热梗人物图库 (Target B)'
+                  : '热梗名人与角色源脸库 (Source A)'}
               </h2>
               <p className="text-[11px] text-slate-400">
-                全部图源均支持免版权使用；点选后自动导入并检测人脸框，同时保留本地上传入口
+                内置 16 位社交顶流名人高清正脸（不出网秒选即玩），联网模式更支持输入任意中外名人姓名实时搜图
               </p>
             </div>
           </div>
@@ -185,12 +201,12 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
               onClick={() => setTab('offline')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
                 tab === 'offline'
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                  ? 'bg-amber-500/20 text-amber-200 border border-amber-500/35'
                   : 'text-slate-400 hover:text-slate-200 border border-transparent'
               }`}
             >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              内置虚拟人像精选（不出网可用 · 免肖像权）
+              <Flame className="h-3.5 w-3.5 text-amber-400" />
+              内置热梗名人 & 模板（离线秒选）
             </button>
 
             <button
@@ -203,7 +219,7 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
               }`}
             >
               <Globe className="h-3.5 w-3.5" />
-              在线 CC0 免版权图库检索
+              在线搜全球任意名人 / 场景
             </button>
           </div>
 
@@ -213,11 +229,13 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
                 [
                   {
                     id: 'recommended',
-                    label: isTargetSlot ? '推荐造型底图' : '推荐高清正脸',
+                    label: isTargetSlot
+                      ? `推荐造型底图 (${tplCount})`
+                      : `🔥 热梗名人 (${celebCount})`,
                   },
                   { id: 'all', label: `全部 (${presets.length})` },
-                  { id: 'source', label: '正脸模特' },
-                  { id: 'target', label: '穿搭底图' },
+                  { id: 'source', label: `名人正脸 (${celebCount})` },
+                  { id: 'target', label: `穿搭底图 (${tplCount})` },
                 ] as const
               ).map((f) => (
                 <button
@@ -250,20 +268,21 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
           {tab === 'offline' ? (
             loadingPresets ? (
               <div className="py-20 flex flex-col items-center justify-center gap-3 text-slate-400">
-                <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
-                <span className="text-xs">正在加载内置免版权虚拟人像库...</span>
+                <Loader2 className="h-7 w-7 animate-spin text-amber-400" />
+                <span className="text-xs">正在加载热梗名人库...</span>
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
                 {filteredPresets.map((item) => {
                   const isImporting = importingId === item.id;
+                  const isCeleb = item.role === 'source';
                   return (
                     <button
                       key={item.id}
                       type="button"
                       disabled={busy}
                       onClick={() => importPresetMut.mutate(item)}
-                      className="group relative rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden text-left hover:border-emerald-500/60 transition cursor-pointer disabled:opacity-60"
+                      className="group relative rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden text-left hover:border-amber-500/60 transition cursor-pointer disabled:opacity-60"
                     >
                       <div className="relative aspect-[4/5] bg-slate-950 overflow-hidden">
                         <img
@@ -272,15 +291,30 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
                           loading="lazy"
                           className="h-full w-full object-cover group-hover:scale-105 transition duration-300"
                         />
-                        <div className="absolute top-2 left-2 rounded-md bg-black/70 backdrop-blur-xs border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300 flex items-center gap-1">
-                          <Sparkles className="h-2.5 w-2.5" />
-                          AI 虚拟人 · 免肖像权
+                        <div
+                          className={`absolute top-2 left-2 rounded-md bg-black/75 backdrop-blur-xs px-1.5 py-0.5 text-[10px] font-medium flex items-center gap-1 border ${
+                            isCeleb
+                              ? 'border-amber-500/40 text-amber-300'
+                              : 'border-emerald-500/35 text-emerald-300'
+                          }`}
+                        >
+                          {isCeleb ? (
+                            <>
+                              <Flame className="h-2.5 w-2.5 text-amber-400" />
+                              热梗名人真脸
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles className="h-2.5 w-2.5" />
+                              场景造型底图
+                            </>
+                          )}
                         </div>
 
                         {isImporting && (
                           <div className="absolute inset-0 bg-slate-950/75 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-xs text-white font-medium">
-                            <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-                            <span>导入并框脸中...</span>
+                            <Loader2 className="h-6 w-6 animate-spin text-amber-400" />
+                            <span>锁定人脸中...</span>
                           </div>
                         )}
                       </div>
@@ -307,8 +341,8 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
               </div>
             )
           ) : networkMode === 'lan_only' ? (
-            <div className="max-w-lg mx-auto my-10 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6 text-center space-y-4">
-              <div className="mx-auto h-11 w-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300">
+            <div className="max-w-lg mx-auto my-10 rounded-2xl border border-amber-500/30 bg-amber-500/5 p-6 text-center space-y-4">
+              <div className="mx-auto h-11 w-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300">
                 <ShieldCheck className="h-5 w-5" />
               </div>
               <div className="space-y-1.5">
@@ -316,9 +350,7 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
                   当前处于「局域网不出网模式 (lan_only)」
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  安全网关已物理阻断一切外部互联网连接。你可以直接使用左侧
-                  <strong className="text-emerald-300 font-medium">「内置虚拟人像精选」</strong>
-                  （100% 内网离线可用），或临时切换至「联网增强模式」检索全球 CC0 公有领域摄影图库。
+                  内置库已自带<strong className="text-amber-300 font-medium">甲亢哥、马斯克、特朗普、老黄、雷军等 16 位名人</strong>离线直选；如果想在线实时搜索其他明星/网红（如周星驰、梅西、巨石强森等），可点击下方一键开启联网模式。
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -327,7 +359,7 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
                   onClick={() => setTab('offline')}
                   className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 transition cursor-pointer"
                 >
-                  使用内置离线精选库
+                  直接选内置 16 位热梗名人
                 </button>
                 <button
                   type="button"
@@ -340,72 +372,121 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
                   ) : (
                     <Globe className="h-3.5 w-3.5" />
                   )}
-                  切换至联网模式并开启搜图
+                  切换至联网模式搜全球名人
                 </button>
               </div>
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Search Bar + Quick Tags */}
+              {/* Online Search Sub-Mode + Input */}
               <div className="space-y-2.5">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setPage(1);
-                    setSubmittedQuery(searchInput.trim() || '人像');
-                  }}
-                  className="flex gap-2"
-                >
-                  <div className="relative flex-1">
-                    <Search className="h-4 w-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder="输入中文或英文搜无版权人像（如：亚洲女生、商务西装、街头穿搭、glasses...）"
-                      className="w-full rounded-xl border border-slate-800 bg-slate-900/90 pl-9 pr-3.5 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={loadingOnline}
-                    className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
-                  >
-                    搜索免版权图
-                  </button>
-                </form>
-
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[11px] text-slate-500 mr-1">快捷分类：</span>
-                  {ONLINE_QUICK_TAGS.map((t) => (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-0.5">
                     <button
-                      key={t.label}
                       type="button"
                       onClick={() => {
-                        setSearchInput(t.query);
-                        setSubmittedQuery(t.query);
+                        setOnlineCategory('celeb');
+                        setSearchInput('周星驰');
+                        setSubmittedQuery('周星驰');
                         setPage(1);
                       }}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] transition cursor-pointer ${
-                        submittedQuery === t.query
-                          ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-500/40'
-                          : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                        onlineCategory === 'celeb'
+                          ? 'bg-amber-500/20 text-amber-200 border border-amber-500/35'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
                       }`}
                     >
-                      {t.label}
+                      <Star className="h-3.5 w-3.5 text-amber-400" />
+                      搜全球名人 / 网红
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOnlineCategory('scene');
+                        setSearchInput('街头时尚');
+                        setSubmittedQuery('街头时尚');
+                        setPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                        onlineCategory === 'scene'
+                          ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-500/40'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      搜穿搭场景底图
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setPage(1);
+                      setSubmittedQuery(
+                        searchInput.trim() || (onlineCategory === 'celeb' ? '周星驰' : '街头时尚'),
+                      );
+                    }}
+                    className="flex-1 min-w-[260px] flex gap-2"
+                  >
+                    <div className="relative flex-1">
+                      <Search className="h-4 w-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={searchInput}
+                        onChange={(e) => setSearchInput(e.target.value)}
+                        placeholder={
+                          onlineCategory === 'celeb'
+                            ? '直接搜中文名、英文名或外号（如：周星驰、憨豆先生、梅西、刘亦菲、Einstein...）'
+                            : '输入场景或穿搭风格（如：商务西装、街头时尚、咖啡馆...）'
+                        }
+                        className="w-full rounded-xl border border-slate-800 bg-slate-900/90 pl-9 pr-3.5 py-2 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={loadingOnline}
+                      className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
+                    >
+                      搜索
+                    </button>
+                  </form>
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] text-slate-500 mr-1">
+                    {onlineCategory === 'celeb' ? '热门人物直达：' : '快捷场景：'}
+                  </span>
+                  {(onlineCategory === 'celeb' ? CELEB_QUICK_TAGS : SCENE_QUICK_TAGS).map(
+                    (label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => {
+                          setSearchInput(label);
+                          setSubmittedQuery(label);
+                          setPage(1);
+                        }}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] transition cursor-pointer ${
+                          submittedQuery === label
+                            ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-500/40'
+                            : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ),
+                  )}
                 </div>
               </div>
 
               {loadingOnline ? (
                 <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
                   <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
-                  <span className="text-xs">正在检索 CC0 公有领域人像摄影...</span>
+                  <span className="text-xs">正在检索高清人物肖像...</span>
                 </div>
               ) : (onlineRes?.items.length ?? 0) === 0 ? (
                 <div className="py-16 text-center text-xs text-slate-500">
-                  未检索到相关免版权人像，请尝试换个关键词（如「微笑人像」、「街头时尚」）
+                  未检索到相关照片，试试输入人物英文名或换个热门名字
                 </div>
               ) : (
                 <>
@@ -456,7 +537,7 @@ export default function StockGalleryModal({ slot, onClose, onImported }: Props) 
                   {/* Pagination */}
                   <div className="flex items-center justify-between pt-2 text-xs text-slate-400">
                     <span>
-                      检索词：<code className="text-slate-300">{onlineRes?.translated_query}</code>{' '}
+                      检索对象：<code className="text-slate-300">{onlineRes?.translated_query}</code>{' '}
                       · 第 {page} 页
                     </span>
                     <div className="flex items-center gap-2">

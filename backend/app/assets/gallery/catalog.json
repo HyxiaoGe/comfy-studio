@@ -1,105 +1,259 @@
 [
   {
-    "id": "src_asian_female_soft",
-    "title": "林清禾 · 自然光清透正脸",
-    "subtitle": "东亚女模 · 柔和自然窗光",
-    "role": "source",
-    "gender": "female",
-    "tags": [
-      "东亚",
-      "女生",
-      "正脸",
-      "自然光"
-    ],
-    "filename": "src_asian_female_soft.jpg",
-    "width": 752,
-    "height": 928,
-    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
-  },
-  {
-    "id": "src_asian_female_chic",
-    "title": "苏晚晴 · 都市知性轻熟",
-    "subtitle": "东亚女模 · 影棚质感肖像",
-    "role": "source",
-    "gender": "female",
-    "tags": [
-      "东亚",
-      "女生",
-      "知性",
-      "正脸"
-    ],
-    "filename": "src_asian_female_chic.jpg",
-    "width": 752,
-    "height": 928,
-    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
-  },
-  {
-    "id": "src_asian_male_clean",
-    "title": "陈屿森 · 阳光清爽男生",
-    "subtitle": "东亚男模 · 清朗自然五官",
+    "id": "celeb_ishowspeed",
+    "title": "甲亢哥 · IShowSpeed",
+    "subtitle": "全球抽象顶流主播 · 表情张力王",
     "role": "source",
     "gender": "male",
     "tags": [
-      "东亚",
-      "男生",
-      "阳光",
-      "正脸"
+      "热梗顶流",
+      "主播",
+      "甲亢哥"
     ],
-    "filename": "src_asian_male_clean.jpg",
-    "width": 752,
-    "height": 928,
-    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+    "filename": "celeb_ishowspeed.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
   },
   {
-    "id": "src_asian_male_mature",
-    "title": "陆沉舟 · 沉稳立体骨相",
-    "subtitle": "东亚男模 · 质感伦勃朗光",
+    "id": "celeb_elon_musk",
+    "title": "马斯克 · Elon Musk",
+    "subtitle": "硅谷钢铁侠 · 火星殖民总指挥",
     "role": "source",
     "gender": "male",
     "tags": [
-      "东亚",
-      "男士",
-      "成熟",
-      "立体"
+      "科技大佬",
+      "热梗顶流",
+      "马斯克"
     ],
-    "filename": "src_asian_male_mature.jpg",
-    "width": 752,
-    "height": 928,
-    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+    "filename": "celeb_elon_musk.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
   },
   {
-    "id": "src_western_female",
-    "title": "Clara · 欧美自然金发肖像",
-    "subtitle": "欧美女模 · 柔和影棚布光",
+    "id": "celeb_donald_trump",
+    "title": "特朗普 · Donald Trump",
+    "subtitle": "宇宙第一表情包 · Nobody knows better",
     "role": "source",
-    "gender": "female",
+    "gender": "male",
     "tags": [
+      "热梗顶流",
+      "懂王",
+      "高反差"
+    ],
+    "filename": "celeb_donald_trump.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_jensen_huang",
+    "title": "黄仁勋 · 皮衣老黄",
+    "subtitle": "NVIDIA 算力教父 · 刀法大师",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "科技大佬",
+      "AI圈",
+      "老黄"
+    ],
+    "filename": "celeb_jensen_huang.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_zuckerberg",
+    "title": "扎克伯格 · 小扎",
+    "subtitle": "Meta 掌门 · 硅谷蜥蜴人梗王",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "科技大佬",
+      "硅谷",
+      "小扎"
+    ],
+    "filename": "celeb_zuckerberg.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_sam_altman",
+    "title": "奥特曼 · Sam Altman",
+    "subtitle": "OpenAI 掌门人 · AGI 布道者",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "科技大佬",
+      "AI圈",
+      "OpenAI"
+    ],
+    "filename": "celeb_sam_altman.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_lei_jun",
+    "title": "雷军 · Are You OK",
+    "subtitle": "爽文男主雷厂长 · 鬼畜区常青树",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "科技大佬",
+      "热梗顶流",
+      "雷总"
+    ],
+    "filename": "celeb_lei_jun.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_jackie_chan",
+    "title": "成龙 · Jackie Chan",
+    "subtitle": "功夫巨星 · Duang 经典表情包",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "影坛巨星",
+      "功夫",
+      "经典梗"
+    ],
+    "filename": "celeb_jackie_chan.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_keanu_reeves",
+    "title": "基努·里维斯 · 杀神",
+    "subtitle": "John Wick · 赛博银手强尼本尊",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "影坛巨星",
+      "硬汉",
+      "赛博"
+    ],
+    "filename": "celeb_keanu_reeves.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_dicaprio",
+    "title": "小李子 · DiCaprio",
+    "subtitle": "华尔街之狼 · 举杯敬酒梗图鼻祖",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "影坛巨星",
       "欧美",
-      "女生",
-      "金发",
-      "正脸"
+      "经典梗"
     ],
-    "filename": "src_western_female.jpg",
-    "width": 752,
-    "height": 928,
-    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+    "filename": "celeb_dicaprio.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
   },
   {
-    "id": "src_western_male",
-    "title": "Liam · 欧美深邃男模肖像",
-    "subtitle": "欧美男模 · 经典自然人像",
+    "id": "celeb_ronaldo",
+    "title": "C罗 · Cristiano",
+    "subtitle": "Siuuuu! · 与甲亢哥梦幻联动",
     "role": "source",
     "gender": "male",
     "tags": [
-      "欧美",
-      "男士",
-      "深邃",
-      "正脸"
+      "体坛顶流",
+      "C罗",
+      "热梗"
     ],
-    "filename": "src_western_male.jpg",
-    "width": 752,
-    "height": 928,
-    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+    "filename": "celeb_ronaldo.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_gordon_ramsay",
+    "title": "戈登·拉姆齐 · 地狱厨神",
+    "subtitle": "暴躁毒舌主厨 · It's RAW!",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "欧美热梗",
+      "主厨",
+      "高反差"
+    ],
+    "filename": "celeb_gordon_ramsay.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_taylor_swift",
+    "title": "霉霉 · Taylor Swift",
+    "subtitle": "全球流行天后 · 高清红毯正脸",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "欧美天后",
+      "女生",
+      "顶流"
+    ],
+    "filename": "celeb_taylor_swift.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_scarlett",
+    "title": "斯嘉丽 · 黑寡妇",
+    "subtitle": "好莱坞经典女神 · 电影质感",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "影坛女神",
+      "女生",
+      "欧美"
+    ],
+    "filename": "celeb_scarlett.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_anne_hathaway",
+    "title": "安妮·海瑟薇",
+    "subtitle": "穿普拉达的女王 · 明艳五官",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "影坛女神",
+      "女生",
+      "欧美"
+    ],
+    "filename": "celeb_anne_hathaway.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
+  },
+  {
+    "id": "celeb_lisa",
+    "title": "Lisa · BLACKPINK",
+    "subtitle": "亚洲流行顶流 · 高辨识度浓颜",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "亚洲顶流",
+      "女生",
+      "K-Pop"
+    ],
+    "filename": "celeb_lisa.jpg",
+    "width": 640,
+    "height": 800,
+    "license_label": "Wikimedia 公开人物肖像"
   },
   {
     "id": "tpl_female_business",

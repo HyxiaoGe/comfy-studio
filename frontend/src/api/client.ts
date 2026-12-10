@@ -118,8 +118,16 @@ export const studioApi = {
       body: JSON.stringify({ preset_id: presetId }),
     }),
 
-  searchOnlineGallery: (query: string, page = 1) => {
-    const qs = new URLSearchParams({ q: query, page: String(page) });
+  searchOnlineGallery: (
+    query: string,
+    page = 1,
+    category: 'celeb' | 'scene' = 'celeb',
+  ) => {
+    const qs = new URLSearchParams({
+      q: query,
+      page: String(page),
+      category,
+    });
     return requestJson<OnlineGallerySearchResponse>(
       `/api/v1/platform/gallery/online/search?${qs.toString()}`,
     );

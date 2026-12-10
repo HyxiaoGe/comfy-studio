@@ -260,10 +260,10 @@ export default function FaceSwapPage() {
               <button
                 type="button"
                 onClick={() => setGallerySlot('source')}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
               >
                 <Library className="h-3.5 w-3.5" />
-                免版权图库
+                热梗名人库
               </button>
               <button
                 type="button"
@@ -324,10 +324,10 @@ export default function FaceSwapPage() {
               <button
                 type="button"
                 onClick={() => setGallerySlot('source')}
-                className="w-full rounded-xl border border-emerald-500/25 bg-emerald-500/5 py-2 px-3 flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/15 transition cursor-pointer"
+                className="w-full rounded-xl border border-amber-500/30 bg-amber-500/10 py-2 px-3 flex items-center justify-center gap-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20 transition cursor-pointer"
               >
-                <Library className="h-3.5 w-3.5" />
-                或从免版权虚拟人像 / CC0 图库直接选人换脸
+                <Library className="h-3.5 w-3.5 text-amber-400" />
+                或直接挑甲亢哥 / 马斯克 / 特朗普 / 老黄等热梗名人来换脸
               </button>
             </div>
           ) : (

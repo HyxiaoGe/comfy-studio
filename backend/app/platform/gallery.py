@@ -4,8 +4,8 @@ import io
 import json
 import re
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, Literal
+from urllib.parse import quote, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -40,18 +40,83 @@ CATALOG_PATH = GALLERY_ASSETS_DIR / "catalog.json"
 MAX_REMOTE_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_IMPORT_LONG_EDGE = 1600
 
+WIKI_UA = "ComfyStudioV3/3.0 (https://github.com/HyxiaoGe/comfy-studio; local-studio)"
+
 ALLOWED_GALLERY_HOSTS = (
     "api.openverse.org",
     "cdn.stocksnap.io",
     "images.rawpixel.com",
     "live.staticflickr.com",
-    "upload.wikimedia.org",
+    "wikimedia.org",
+    "wikipedia.org",
     "images.pexels.com",
     "cdn.pixabay.com",
     "images.unsplash.com",
 )
 
-# Chinese -> English keyword mapping so Chinese portrait searches work seamlessly on CC0 indexes
+# Popular meme / social nickname aliases -> canonical English Wikimedia search names
+_CELEB_NICKNAME_MAP: dict[str, str] = {
+    "甲亢哥": "IShowSpeed",
+    "speed": "IShowSpeed",
+    "马斯克": "Elon Musk",
+    "一龙马": "Elon Musk",
+    "特朗普": "Donald Trump",
+    "川普": "Donald Trump",
+    "懂王": "Donald Trump",
+    "黄仁勋": "Jensen Huang",
+    "老黄": "Jensen Huang",
+    "皮衣老黄": "Jensen Huang",
+    "扎克伯格": "Mark Zuckerberg",
+    "小扎": "Mark Zuckerberg",
+    "奥特曼": "Sam Altman",
+    "山姆奥特曼": "Sam Altman",
+    "雷军": "Lei Jun",
+    "雷总": "Lei Jun",
+    "成龙": "Jackie Chan",
+    "周星驰": "Stephen Chow",
+    "星爷": "Stephen Chow",
+    "梁朝伟": "Tony Leung Chiu-wai",
+    "刘德华": "Andy Lau",
+    "金城武": "Takeshi Kaneshiro",
+    "周杰伦": "Jay Chou",
+    "刘亦菲": "Liu Yifei",
+    "基努里维斯": "Keanu Reeves",
+    "基努": "Keanu Reeves",
+    "杀神": "Keanu Reeves",
+    "小李子": "Leonardo DiCaprio",
+    "莱昂纳多": "Leonardo DiCaprio",
+    "戈登": "Gordon Ramsay",
+    "地狱厨神": "Gordon Ramsay",
+    "拉姆齐": "Gordon Ramsay",
+    "c罗": "Cristiano Ronaldo",
+    "梅西": "Lionel Messi",
+    "科比": "Kobe Bryant",
+    "詹姆斯": "LeBron James",
+    "霉霉": "Taylor Swift",
+    "泰勒斯威夫特": "Taylor Swift",
+    "寡姐": "Scarlett Johansson",
+    "斯嘉丽": "Scarlett Johansson",
+    "安妮海瑟薇": "Anne Hathaway",
+    "憨豆": "Rowan Atkinson",
+    "憨豆先生": "Rowan Atkinson",
+    "巨石强森": "Dwayne Johnson",
+    "强森": "Dwayne Johnson",
+    "金凯瑞": "Jim Carrey",
+    "小唐尼": "Robert Downey Jr.",
+    "钢铁侠": "Robert Downey Jr.",
+    "诺兰": "Christopher Nolan",
+    "奥本海默": "Cillian Murphy",
+    "爱因斯坦": "Albert Einstein",
+    "拜登": "Joe Biden",
+    "奥巴马": "Barack Obama",
+    "普京": "Vladimir Putin",
+    "金正恩": "Kim Jong Un",
+    "马云": "Jack Ma",
+    "lisa": "Lisa Blackpink",
+    "iu": "IU singer",
+    "李知恩": "IU singer",
+}
+
 _ZH_KEYWORD_MAP: tuple[tuple[str, str], ...] = (
     ("东亚", "east asian"),
     ("亚洲", "asian"),
@@ -120,7 +185,6 @@ def translate_portrait_query(raw_query: str) -> str:
         if zh in translated:
             translated = translated.replace(zh, f" {en} ")
 
-    # Remove remaining non-ASCII punctuation/characters if already mapped
     cleaned = re.sub(r"[^\x20-\x7E]+", " ", translated)
     tokens = [t for t in cleaned.lower().split() if t]
     if not tokens:
@@ -132,7 +196,6 @@ def translate_portrait_query(raw_query: str) -> str:
     elif "portrait" not in tokens and "headshot" not in tokens:
         tokens.append("portrait")
 
-    # Deduplicate while preserving order
     deduped: list[str] = []
     for t in tokens:
         if t not in deduped:
@@ -144,15 +207,19 @@ def validate_allowed_gallery_url(url: str, network_mode: str) -> None:
     assert_url_allowed_for_mode(url, network_mode)
     parsed = urlparse(url)
     if parsed.scheme != "https":
-        raise HTTPException(status_code=400, detail="在线免版权图库仅允许导入 HTTPS 安全链接")
+        raise HTTPException(status_code=400, detail="在线图库仅允许导入 HTTPS 安全链接")
     host = (parsed.hostname or "").strip().lower()
     if not host or is_private_or_internal_host(host):
         raise HTTPException(status_code=400, detail="禁止通过在线图库接口访问内网或本地地址")
     if not any(host == allowed or host.endswith(f".{allowed}") for allowed in ALLOWED_GALLERY_HOSTS):
         raise HTTPException(
             status_code=400,
-            detail=f"图片来源域名 '{host}' 不在受信任的免版权图库白名单内",
+            detail=f"图片来源域名 '{host}' 不在受信任的图库白名单内",
         )
+
+
+def _proxy_thumb_url(remote_url: str) -> str:
+    return f"/api/v1/platform/gallery/online/thumb?url={quote(remote_url, safe='')}"
 
 
 def _normalize_remote_stock_image(raw_bytes: bytes) -> bytes:
@@ -184,9 +251,9 @@ async def list_gallery_presets() -> list[GalleryPresetItem]:
             role=item.get("role", "source"),
             gender=item.get("gender", ""),
             tags=item.get("tags", []),
-            width=int(item.get("width", 752)),
-            height=int(item.get("height", 928)),
-            license_label=item.get("license_label", "AI 合成虚拟人像 · CC0 免版权/免肖像权"),
+            width=int(item.get("width", 640)),
+            height=int(item.get("height", 800)),
+            license_label=item.get("license_label", "热梗名人肖像"),
             preview_url=f"/api/v1/platform/gallery/presets/{item['id']}/image",
         )
         for item in items
@@ -242,12 +309,138 @@ async def import_gallery_preset(
     return await serialize_media_asset(db, asset)
 
 
+@router.get("/online/thumb")
+async def proxy_online_gallery_thumb(
+    url: str = Query(..., min_length=8, max_length=1000),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    rt = await get_runtime_settings(db)
+    try:
+        validate_allowed_gallery_url(url, rt.network_mode)
+    except EgressBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    async with httpx.AsyncClient(
+        timeout=12.0, headers={"User-Agent": WIKI_UA}, follow_redirects=True
+    ) as client:
+        try:
+            resp = await client.get(url)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail="缩略图拉取失败") from exc
+
+    mime = resp.headers.get("content-type", "image/jpeg")
+    return Response(
+        content=resp.content,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+async def _resolve_chinese_celeb_name(client: httpx.AsyncClient, raw_q: str) -> str:
+    clean = raw_q.strip()
+    norm_key = re.sub(r"[\s·・.-]+", "", clean.lower())
+    if norm_key in _CELEB_NICKNAME_MAP:
+        return _CELEB_NICKNAME_MAP[norm_key]
+    for alias, en_name in _CELEB_NICKNAME_MAP.items():
+        if alias in norm_key:
+            return en_name
+
+    # If query contains Chinese characters, resolve via zh.wikipedia.org langlinks -> English title
+    if re.search(r"[\u4e00-\u9fff]", clean):
+        try:
+            resp = await client.get(
+                "https://zh.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": clean,
+                    "gsrlimit": 1,
+                    "prop": "langlinks",
+                    "lllang": "en",
+                    "format": "json",
+                },
+            )
+            if resp.status_code == 200:
+                pages = (resp.json().get("query") or {}).get("pages") or {}
+                for page in pages.values():
+                    lls = page.get("langlinks") or []
+                    if lls and lls[0].get("*"):
+                        return str(lls[0]["*"])
+                    if page.get("title"):
+                        return str(page["title"])
+        except Exception:  # noqa: BLE001
+            pass
+    return clean
+
+
+async def _search_wikimedia_celebs(
+    client: httpx.AsyncClient, raw_q: str, page: int
+) -> tuple[str, int, list[OnlineGalleryItem]]:
+    resolved_name = await _resolve_chinese_celeb_name(client, raw_q)
+    offset = (page - 1) * 16
+    resp = await client.get(
+        "https://commons.wikimedia.org/w/api.php",
+        params={
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": f"filetype:bitmap {resolved_name}",
+            "gsrnamespace": 6,
+            "gsrlimit": 20,
+            "gsroffset": offset,
+            "prop": "imageinfo",
+            "iiprop": "url|size",
+            "iiurlwidth": 800,
+            "format": "json",
+        },
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    total = int((payload.get("query") or {}).get("searchinfo", {}).get("totalhits", 80))
+    pages = list(((payload.get("query") or {}).get("pages") or {}).values())
+    pages.sort(key=lambda p: p.get("index", 999))
+
+    items: list[OnlineGalleryItem] = []
+    for p in pages:
+        infos = p.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        if w < 260 or h < 260:
+            continue
+        dl_url = str(info.get("thumburl") or info.get("url") or "")
+        if not dl_url or dl_url.lower().endswith((".svg", ".gif", ".tif", ".tiff")):
+            continue
+        raw_title = str(p.get("title") or "").removeprefix("File:")
+        raw_title = re.sub(r"\.[a-zA-Z0-9]+$", "", raw_title).replace("_", " ")
+        items.append(
+            OnlineGalleryItem(
+                id=f"wiki_{p.get('pageid')}",
+                title=raw_title[:80] or resolved_name,
+                thumb_url=_proxy_thumb_url(dl_url),
+                download_url=dl_url,
+                fallback_url=str(info.get("url") or dl_url),
+                width=w,
+                height=h,
+                creator=resolved_name,
+                source="Wikimedia 名人库",
+                license_label="名人公开肖像",
+            )
+        )
+        if len(items) >= 16:
+            break
+
+    return resolved_name, total, items
+
+
 async def _search_pexels(
     client: httpx.AsyncClient, api_key: str, en_query: str, page: int
 ) -> tuple[int, list[OnlineGalleryItem]]:
     resp = await client.get(
         "https://api.pexels.com/v1/search",
-        params={"query": en_query, "per_page": 18, "page": page},
+        params={"query": en_query, "per_page": 16, "page": page},
         headers={"Authorization": api_key},
     )
     resp.raise_for_status()
@@ -263,14 +456,14 @@ async def _search_pexels(
             OnlineGalleryItem(
                 id=f"pexels_{p.get('id')}",
                 title=p.get("alt") or f"Pexels Portrait #{p.get('id')}",
-                thumb_url=thumb_url,
+                thumb_url=_proxy_thumb_url(thumb_url),
                 download_url=dl_url,
                 fallback_url=thumb_url,
                 width=int(p.get("width") or 0),
                 height=int(p.get("height") or 0),
                 creator=p.get("photographer") or "Pexels Creator",
                 source="Pexels",
-                license_label="Pexels 免版权许可",
+                license_label="Pexels 免版权",
             )
         )
     return int(data.get("total_results") or len(items)), items
@@ -287,7 +480,7 @@ async def _search_openverse_cc0(
                 "license": "cc0,pdm",
                 "category": "photograph",
                 "source": sources,
-                "page_size": 18,
+                "page_size": 16,
                 "page": page,
             },
         )
@@ -308,7 +501,7 @@ async def _search_openverse_cc0(
         total = max(total, int(extra.get("result_count") or len(results)))
 
     items: list[OnlineGalleryItem] = []
-    for r in results[:18]:
+    for r in results[:16]:
         oid = str(r.get("id") or "")
         src_name = str(r.get("source") or "openverse").lower()
         thumb = str(r.get("thumbnail") or f"https://api.openverse.org/v1/images/{oid}/thumb/")
@@ -321,14 +514,14 @@ async def _search_openverse_cc0(
             OnlineGalleryItem(
                 id=f"ov_{oid}",
                 title=raw_title[:80] or "CC0 Portrait",
-                thumb_url=thumb,
+                thumb_url=_proxy_thumb_url(thumb),
                 download_url=dl_url,
                 fallback_url=thumb,
                 width=int(r.get("width") or 0),
                 height=int(r.get("height") or 0),
                 creator=str(r.get("creator") or src_name.capitalize())[:60],
                 source="StockSnap" if src_name == "stocksnap" else "Openverse CC0",
-                license_label=f"{lic} 零版权公有领域",
+                license_label=f"{lic} 免版权场景",
             )
         )
     return total, items
@@ -336,22 +529,34 @@ async def _search_openverse_cc0(
 
 @router.get("/online/search", response_model=OnlineGallerySearchResponse)
 async def search_online_gallery(
-    q: str = Query(default="亚洲女生", max_length=120),
+    q: str = Query(default="马斯克", max_length=120),
+    category: Literal["celeb", "scene"] = Query(default="celeb"),
     page: int = Query(default=1, ge=1, le=20),
     db: AsyncSession = Depends(get_db),
 ) -> OnlineGallerySearchResponse:
     rt = await get_runtime_settings(db)
     try:
-        assert_url_allowed_for_mode("https://api.openverse.org/v1/images/", rt.network_mode)
+        assert_url_allowed_for_mode("https://commons.wikimedia.org/w/api.php", rt.network_mode)
     except EgressBlockedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
-    en_query = translate_portrait_query(q)
     cfg = get_settings()
-    headers = {"User-Agent": "ComfyStudioV3/3.0 (Royalty-Free Portrait Picker)"}
+    headers = {"User-Agent": WIKI_UA}
 
     try:
-        async with httpx.AsyncClient(timeout=12.0, headers=headers, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=14.0, headers=headers, follow_redirects=True) as client:
+            if category == "celeb":
+                resolved, total, items = await _search_wikimedia_celebs(client, q, page)
+                return OnlineGallerySearchResponse(
+                    provider="wikimedia_celebs",
+                    query=q,
+                    translated_query=resolved,
+                    page=page,
+                    total=total,
+                    items=items,
+                )
+
+            en_query = translate_portrait_query(q)
             if cfg.pexels_api_key:
                 total, items = await _search_pexels(client, cfg.pexels_api_key, en_query, page)
                 provider = "pexels"
@@ -360,7 +565,7 @@ async def search_online_gallery(
                 provider = "openverse_cc0"
     except httpx.HTTPError as exc:
         raise HTTPException(
-            status_code=502, detail=f"连接在线免版权图库超时或异常：{exc.__class__.__name__}"
+            status_code=502, detail=f"连接在线人像库超时或异常：{exc.__class__.__name__}"
         ) from exc
 
     return OnlineGallerySearchResponse(
@@ -393,9 +598,10 @@ async def import_online_gallery_image(
 
     raw_bytes: bytes | None = None
     last_err = ""
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; ComfyStudioV3/3.0)"}
 
-    async with httpx.AsyncClient(timeout=20.0, headers=headers, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=22.0, headers={"User-Agent": WIKI_UA}, follow_redirects=True
+    ) as client:
         for candidate in candidate_urls:
             try:
                 resp = await client.get(candidate)
@@ -410,14 +616,14 @@ async def import_online_gallery_image(
                 last_err = str(exc)
 
     if not raw_bytes:
-        raise HTTPException(status_code=502, detail=f"拉取免版权原图失败：{last_err or '网络不可达'}")
+        raise HTTPException(status_code=502, detail=f"拉取原图失败：{last_err or '网络不可达'}")
 
     try:
         clean_jpg = _normalize_remote_stock_image(raw_bytes)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"远程图片解码失败：{exc}") from exc
 
-    slug = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]+", "_", payload.title).strip("_")[:50] or "cc0_stock"
+    slug = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]+", "_", payload.title).strip("_")[:50] or "celeb"
     asset = await create_image_asset_from_bytes(
         db,
         owner_id=user.id,

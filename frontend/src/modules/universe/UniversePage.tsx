@@ -221,10 +221,10 @@ export default function UniversePage() {
               <button
                 type="button"
                 onClick={() => setGallerySlot('source')}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
               >
                 <Library className="h-3.5 w-3.5" />
-                免版权人像库
+                热梗名人库
               </button>
               <button
                 type="button"
@@ -282,11 +282,11 @@ export default function UniversePage() {
               <button
                 type="button"
                 onClick={() => setGallerySlot('source')}
-                className="rounded-xl border border-dashed border-emerald-500/35 bg-emerald-500/5 p-4 flex flex-col items-center justify-center gap-1.5 text-emerald-200 hover:bg-emerald-500/15 transition cursor-pointer"
+                className="rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 p-4 flex flex-col items-center justify-center gap-1.5 text-amber-200 hover:bg-amber-500/15 transition cursor-pointer"
               >
-                <Library className="h-5 w-5 text-emerald-400" />
-                <span className="text-xs font-medium">挑一个虚拟演员试玩</span>
-                <span className="text-[10px] text-emerald-400/75">内置 12 位免肖像权模特</span>
+                <Library className="h-5 w-5 text-amber-400" />
+                <span className="text-xs font-medium">挑热梗名人直接开玩</span>
+                <span className="text-[10px] text-amber-300/80">甲亢哥 / 马斯克 / 特朗普 / 老黄等</span>
               </button>
             </div>
           ) : (
