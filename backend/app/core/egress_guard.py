@@ -9,6 +9,27 @@ class EgressBlockedError(PermissionError):
     """Raised when lan_only mode blocks outbound requests to public endpoints."""
 
 
+_LAN_OR_LOCAL_V4 = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+)
+_LAN_OR_LOCAL_V6 = (
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_true_lan_or_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Check strict RFC1918 / Loopback / Link-Local / ULA (excluding 198.18.0.0/15 Fake-IP proxy space)."""
+    if isinstance(ip, ipaddress.IPv4Address):
+        return any(ip in net for net in _LAN_OR_LOCAL_V4)
+    return any(ip in net for net in _LAN_OR_LOCAL_V6)
+
+
 def is_private_or_internal_host(host: str) -> bool:
     clean = (host or "").strip().lower()
     if not clean:
@@ -23,11 +44,11 @@ def is_private_or_internal_host(host: str) -> bool:
 
     try:
         ip = ipaddress.ip_address(clean)
-        return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+        return _is_true_lan_or_loopback_ip(ip)
     except ValueError:
         pass
 
-    # If hostname has dots, resolve its A/AAAA records and verify ALL are private/loopback
+    # If hostname has dots, resolve its A/AAAA records and verify ALL are strict RFC1918/loopback
     try:
         infos = socket.getaddrinfo(clean, None)
     except socket.gaierror:
@@ -41,7 +62,7 @@ def is_private_or_internal_host(host: str) -> bool:
         addr_str = sockaddr[0]
         try:
             ip = ipaddress.ip_address(addr_str)
-            if not (ip.is_loopback or ip.is_private or ip.is_link_local):
+            if not _is_true_lan_or_loopback_ip(ip):
                 return False
         except ValueError:
             return False

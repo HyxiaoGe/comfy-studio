@@ -1,8 +1,10 @@
 import type {
   FaceSwapJobCreateRequest,
+  GalleryPresetItem,
   Identity,
   MediaAsset,
   ModuleCatalogItem,
+  OnlineGallerySearchResponse,
   PrivacyPurgeResponse,
   ProvidersStatusResponse,
   RuntimeSettings,
@@ -102,6 +104,34 @@ export const studioApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ include_identities: includeIdentities }),
+    }),
+
+  listGalleryPresets: () =>
+    requestJson<GalleryPresetItem[]>('/api/v1/platform/gallery/presets'),
+
+  importGalleryPreset: (presetId: string) =>
+    requestJson<MediaAsset>('/api/v1/platform/gallery/import-preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset_id: presetId }),
+    }),
+
+  searchOnlineGallery: (query: string, page = 1) => {
+    const qs = new URLSearchParams({ q: query, page: String(page) });
+    return requestJson<OnlineGallerySearchResponse>(
+      `/api/v1/platform/gallery/online/search?${qs.toString()}`,
+    );
+  },
+
+  importOnlineGalleryImage: (payload: {
+    image_url: string;
+    fallback_url?: string | null;
+    title: string;
+  }) =>
+    requestJson<MediaAsset>('/api/v1/platform/gallery/online/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
 
   submitFaceSwapJob: (payload: FaceSwapJobCreateRequest) =>

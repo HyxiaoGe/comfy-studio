@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     # Cloud credentials (only accessible when network_mode == 'online')
     deepseek_api_key: str = ""
     dashscope_api_key: str = ""
+    pexels_api_key: str = ""
     autodl_api_token: str = ""
     autodl_pro_instance_uuid: str = ""
 

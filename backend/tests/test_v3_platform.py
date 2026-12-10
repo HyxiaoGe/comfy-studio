@@ -19,6 +19,7 @@ from app.modules.face_swap.workflow_builder import (
     build_reactor_faceswap_workflow,
 )
 from app.modules.registry import register_all_module_handlers
+from app.platform.gallery import translate_portrait_query, validate_allowed_gallery_url
 
 
 def _make_sample_png(color: tuple[int, int, int], size: tuple[int, int] = (320, 320)) -> bytes:
@@ -115,6 +116,31 @@ def test_multi_face_reactor_workflow_builder() -> None:
     assert wf["save_out"]["inputs"]["images"] == ["reactor_swap_1", 0]
 
 
+def test_gallery_query_translation_and_ssrf_guard() -> None:
+    assert "asian" in translate_portrait_query("亚洲女生")
+    assert "woman" in translate_portrait_query("亚洲女生")
+    assert "portrait" in translate_portrait_query("商务西装")
+    assert "glasses" in translate_portrait_query("glasses")
+
+    # Online mode allows whitelisted HTTPS royalty-free CDNs
+    validate_allowed_gallery_url("https://cdn.stocksnap.io/img-thumbs/960w/test.jpg", "online")
+    validate_allowed_gallery_url("https://api.openverse.org/v1/images/123/thumb/", "online")
+
+    # lan_only mode blocks external gallery CDNs
+    with pytest.raises(EgressBlockedError):
+        validate_allowed_gallery_url("https://cdn.stocksnap.io/img-thumbs/960w/test.jpg", "lan_only")
+
+    # Non-HTTPS or untrusted/internal hosts must be rejected even in online mode
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        validate_allowed_gallery_url("http://cdn.stocksnap.io/test.jpg", "online")
+    with pytest.raises(HTTPException):
+        validate_allowed_gallery_url("https://192.168.1.11/secret.jpg", "online")
+    with pytest.raises(HTTPException):
+        validate_allowed_gallery_url("https://evil.example.com/photo.jpg", "online")
+
+
 @pytest.mark.asyncio
 async def test_platform_and_mock_faceswap_e2e(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -163,6 +189,29 @@ async def test_platform_and_mock_faceswap_e2e(
 
         # Switch back to lan_only
         await client.patch("/api/v1/platform/settings", json={"network_mode": "lan_only"})
+
+        # 2.5 Verify offline gallery works in lan_only while online search/import are physically gated
+        presets_resp = await client.get("/api/v1/platform/gallery/presets")
+        assert presets_resp.status_code == 200
+        presets_list = presets_resp.json()
+        if presets_list:
+            first_pid = presets_list[0]["id"]
+            p_img = await client.get(f"/api/v1/platform/gallery/presets/{first_pid}/image")
+            assert p_img.status_code == 200
+            p_imp = await client.post(
+                "/api/v1/platform/gallery/import-preset",
+                json={"preset_id": first_pid},
+            )
+            assert p_imp.status_code == 200
+            assert len(p_imp.json()["detected_faces"]) >= 1
+
+        blocked_search = await client.get("/api/v1/platform/gallery/online/search?q=portrait")
+        assert blocked_search.status_code == 403
+        blocked_import = await client.post(
+            "/api/v1/platform/gallery/online/import",
+            json={"image_url": "https://cdn.stocksnap.io/img-thumbs/960w/test.jpg", "title": "t"},
+        )
+        assert blocked_import.status_code == 403
 
         # 3. Upload source & target images
         src_png = _make_sample_png((40, 80, 160))
@@ -246,7 +295,8 @@ async def test_platform_and_mock_faceswap_e2e(
         assert purge1.status_code == 200
         p1 = purge1.json()
         assert p1["deleted_tasks"] == 1
-        assert p1["deleted_assets"] == 2  # target + result wiped; source kept for saved Identity
+        # target + result (+ imported gallery preset) wiped; source kept for Identity
+        assert p1["deleted_assets"] >= 2
         assert len((await client.get("/api/v1/platform/identities")).json()) == 1
         assert (await client.get(final_task["result_url"])).status_code == 404
 

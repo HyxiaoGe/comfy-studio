@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ImagePlus,
+  Library,
   Loader2,
   Plus,
   ShieldCheck,
@@ -20,11 +21,13 @@ import { useEffect, useRef, useState } from 'react';
 import { studioApi, subscribeTaskSSE } from '../../api/client';
 import type {
   HyperSwapModelChoice,
+  MediaAsset,
   ProviderChoice,
   RestoreModelChoice,
 } from '../../api/types';
 import { usePlatformUIStore } from '../../platform/store';
 import BeforeAfterSlider from './BeforeAfterSlider';
+import StockGalleryModal, { type GalleryTargetSlot } from './StockGalleryModal';
 import { useFaceSwapStore } from './store';
 import TargetFaceCanvas, { type BoundSourceDisplay } from './TargetFaceCanvas';
 
@@ -74,7 +77,27 @@ export default function FaceSwapPage() {
   const [saveName, setSaveName] = useState('');
   const [savedToast, setSavedToast] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [gallerySlot, setGallerySlot] = useState<GalleryTargetSlot | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const handleGalleryImported = (
+    asset: MediaAsset,
+    displayTitle: string,
+    slot: GalleryTargetSlot,
+  ) => {
+    setErrorBanner(null);
+    if (slot === 'target') {
+      setTargetAssetWithAutoBind(asset);
+    } else {
+      const append = slot === 'source_append';
+      const namedAsset: MediaAsset = { ...asset, filename: `${displayTitle}.jpg` };
+      if (!append) {
+        setSaveName(displayTitle);
+      }
+      setSavedToast(false);
+      addSourceAssets([namedAsset], append);
+    }
+  };
 
   const { data: recentTasks = [] } = useQuery({
     queryKey: ['faceswap-recent-tasks'],
@@ -226,21 +249,31 @@ export default function FaceSwapPage() {
       <div className="lg:col-span-4 space-y-5">
         {/* Step 1: Multi-Angle Source Face Selection */}
         <section className="rounded-2xl border border-slate-800/90 bg-[#0c121e] p-4 space-y-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500/20 text-xs font-bold text-indigo-300">
                 1
               </span>
-              源人脸 A（支持 1~5 张多角度融合）
+              源人脸 A（本地上传或免版权图库）
             </h2>
-            <button
-              type="button"
-              onClick={() => setIdentitiesModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20 transition"
-            >
-              <Users className="h-3.5 w-3.5" />
-              人物库
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setGallerySlot('source')}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+              >
+                <Library className="h-3.5 w-3.5" />
+                免版权图库
+              </button>
+              <button
+                type="button"
+                onClick={() => setIdentitiesModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
+              >
+                <Users className="h-3.5 w-3.5" />
+                人物库
+              </button>
+            </div>
           </div>
 
           <input
@@ -269,24 +302,34 @@ export default function FaceSwapPage() {
           />
 
           {!activeSource ? (
-            <button
-              type="button"
-              disabled={uploadSourcesMut.isPending}
-              onClick={() => sourceInputRef.current?.click()}
-              className="w-full rounded-xl border border-dashed border-slate-700 bg-slate-900/50 py-6 px-4 flex flex-col items-center justify-center gap-2 text-slate-400 hover:border-indigo-500/60 hover:text-slate-200 transition cursor-pointer"
-            >
-              {uploadSourcesMut.isPending ? (
-                <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
-              ) : (
-                <Upload className="h-6 w-6 text-indigo-400" />
-              )}
-              <span className="text-xs font-medium text-slate-200">
-                点击上传源人脸照片（可按住多选 2~5 张不同角度）
-              </span>
-              <span className="text-[11px] text-slate-500 text-center">
-                多张正脸 + 微侧脸均值融合可大幅消除自拍畸变，显著提升神似度
-              </span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={uploadSourcesMut.isPending}
+                onClick={() => sourceInputRef.current?.click()}
+                className="w-full rounded-xl border border-dashed border-slate-700 bg-slate-900/50 py-5 px-4 flex flex-col items-center justify-center gap-2 text-slate-400 hover:border-indigo-500/60 hover:text-slate-200 transition cursor-pointer"
+              >
+                {uploadSourcesMut.isPending ? (
+                  <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+                ) : (
+                  <Upload className="h-6 w-6 text-indigo-400" />
+                )}
+                <span className="text-xs font-medium text-slate-200">
+                  点击上传本地源人脸照片（支持多选 1~5 张不同角度融合）
+                </span>
+                <span className="text-[11px] text-slate-500 text-center">
+                  多张正脸 + 微侧脸均值融合可大幅消除自拍畸变，显著提升神似度
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGallerySlot('source')}
+                className="w-full rounded-xl border border-emerald-500/25 bg-emerald-500/5 py-2 px-3 flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/15 transition cursor-pointer"
+              >
+                <Library className="h-3.5 w-3.5" />
+                或从免版权虚拟人像 / CC0 图库直接选人换脸
+              </button>
+            </div>
           ) : (
             <div className="space-y-3">
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 space-y-2.5">
@@ -705,7 +748,7 @@ export default function FaceSwapPage() {
               )}
             </div>
 
-            <div>
+            <div className="flex items-center gap-2">
               <input
                 ref={targetInputRef}
                 type="file"
@@ -719,35 +762,55 @@ export default function FaceSwapPage() {
               />
               <button
                 type="button"
+                onClick={() => setGallerySlot('target')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+              >
+                <Library className="h-3.5 w-3.5" />
+                免版权模板库
+              </button>
+              <button
+                type="button"
                 disabled={uploadTargetMut.isPending}
                 onClick={() => targetInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition cursor-pointer"
               >
                 {uploadTargetMut.isPending ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <ImagePlus className="h-3.5 w-3.5 text-indigo-400" />
                 )}
-                {targetAsset ? '更换目标底图' : '上传目标底图'}
+                {targetAsset ? '本地更换底图' : '本地上传底图'}
               </button>
             </div>
           </div>
 
           <div className="relative flex-1 flex items-center justify-center py-6">
             {!targetAsset && !compareAfterUrl ? (
-              <button
-                type="button"
-                onClick={() => targetInputRef.current?.click()}
-                className="w-full max-w-lg rounded-2xl border-2 border-dashed border-slate-800 bg-slate-900/30 py-20 px-8 flex flex-col items-center gap-3 text-slate-400 hover:border-indigo-500/50 hover:text-slate-200 transition cursor-pointer"
-              >
-                <div className="h-12 w-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-                  <ImagePlus className="h-6 w-6" />
-                </div>
-                <div className="text-sm font-medium text-slate-200">点击上传被替换的目标底图 (Target B)</div>
-                <p className="text-xs text-slate-500 text-center leading-relaxed">
-                  保留 B 图的姿势、发型、眼镜与环境光影，内置 V2.3 拉普拉斯金字塔防画皮引擎自动贴合肤色、清晰度与五官神韵。
-                </p>
-              </button>
+              <div className="w-full max-w-lg flex flex-col items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => targetInputRef.current?.click()}
+                  className="w-full rounded-2xl border-2 border-dashed border-slate-800 bg-slate-900/30 py-16 px-8 flex flex-col items-center gap-3 text-slate-400 hover:border-indigo-500/50 hover:text-slate-200 transition cursor-pointer"
+                >
+                  <div className="h-12 w-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
+                    <ImagePlus className="h-6 w-6" />
+                  </div>
+                  <div className="text-sm font-medium text-slate-200">
+                    点击从本地上传目标底图 (Target B)
+                  </div>
+                  <p className="text-xs text-slate-500 text-center leading-relaxed">
+                    保留 B 图的姿势、发型、眼镜与环境光影，内置 V2.3 拉普拉斯金字塔防画皮引擎自动贴合肤色、清晰度与五官神韵。
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGallerySlot('target')}
+                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                >
+                  <Library className="h-4 w-4" />
+                  或从免版权穿搭 / 场景模板库直接挑选底图
+                </button>
+              </div>
             ) : stageTab === 'compare' && compareAfterUrl && compareBeforeUrl ? (
               <div className="w-full">
                 <BeforeAfterSlider
@@ -822,6 +885,15 @@ export default function FaceSwapPage() {
           </div>
         )}
       </div>
+
+      {gallerySlot !== null && (
+        <StockGalleryModal
+          key={gallerySlot}
+          slot={gallerySlot}
+          onClose={() => setGallerySlot(null)}
+          onImported={handleGalleryImported}
+        />
+      )}
     </div>
   );
 }

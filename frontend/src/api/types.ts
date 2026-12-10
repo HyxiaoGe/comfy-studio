@@ -151,3 +151,38 @@ export interface PrivacyPurgeResponse {
   remote_comfy_cleaned: boolean;
   remote_deleted_files: number;
 }
+
+export interface GalleryPresetItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  role: 'source' | 'target';
+  gender: string;
+  tags: string[];
+  width: number;
+  height: number;
+  license_label: string;
+  preview_url: string;
+}
+
+export interface OnlineGalleryItem {
+  id: string;
+  title: string;
+  thumb_url: string;
+  download_url: string;
+  fallback_url: string | null;
+  width: number;
+  height: number;
+  creator: string;
+  source: string;
+  license_label: string;
+}
+
+export interface OnlineGallerySearchResponse {
+  provider: string;
+  query: string;
+  translated_query: string;
+  page: number;
+  total: number;
+  items: OnlineGalleryItem[];
+}

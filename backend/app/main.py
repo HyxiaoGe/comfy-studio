@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.database import init_db
 from app.modules.face_swap.router import router as face_swap_router
 from app.modules.registry import list_registered_modules, register_all_module_handlers
+from app.platform.gallery import router as gallery_router
 from app.platform.identities import router as identities_router
 from app.platform.media import router as media_router
 from app.platform.privacy import router as privacy_router
@@ -53,6 +54,7 @@ def create_app() -> FastAPI:
     app.include_router(settings_router, prefix="/api/v1/platform")
     app.include_router(providers_router, prefix="/api/v1/platform")
     app.include_router(media_router, prefix="/api/v1/platform")
+    app.include_router(gallery_router, prefix="/api/v1/platform")
     app.include_router(identities_router, prefix="/api/v1/platform")
     app.include_router(tasks_router, prefix="/api/v1/platform")
     app.include_router(privacy_router, prefix="/api/v1/platform")

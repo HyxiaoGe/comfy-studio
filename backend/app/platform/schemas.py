@@ -105,3 +105,48 @@ class TaskRead(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     created_at: datetime
+
+
+class GalleryPresetItem(BaseModel):
+    id: str
+    title: str
+    subtitle: str
+    role: Literal["source", "target"]
+    gender: str = ""
+    tags: list[str] = Field(default_factory=list)
+    width: int
+    height: int
+    license_label: str
+    preview_url: str
+
+
+class GalleryPresetImportRequest(BaseModel):
+    preset_id: str = Field(..., min_length=1, max_length=80)
+
+
+class OnlineGalleryItem(BaseModel):
+    id: str
+    title: str
+    thumb_url: str
+    download_url: str
+    fallback_url: str | None = None
+    width: int = 0
+    height: int = 0
+    creator: str = ""
+    source: str = ""
+    license_label: str = "CC0 免版权"
+
+
+class OnlineGallerySearchResponse(BaseModel):
+    provider: str
+    query: str
+    translated_query: str
+    page: int
+    total: int
+    items: list[OnlineGalleryItem] = Field(default_factory=list)
+
+
+class GalleryOnlineImportRequest(BaseModel):
+    image_url: str = Field(..., min_length=8, max_length=1000)
+    fallback_url: str | None = Field(default=None, max_length=1000)
+    title: str = Field(default="royalty_free_portrait", max_length=160)

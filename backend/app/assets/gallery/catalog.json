@@ -1,0 +1,206 @@
+[
+  {
+    "id": "src_asian_female_soft",
+    "title": "林清禾 · 自然光清透正脸",
+    "subtitle": "东亚女模 · 柔和自然窗光",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "东亚",
+      "女生",
+      "正脸",
+      "自然光"
+    ],
+    "filename": "src_asian_female_soft.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "src_asian_female_chic",
+    "title": "苏晚晴 · 都市知性轻熟",
+    "subtitle": "东亚女模 · 影棚质感肖像",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "东亚",
+      "女生",
+      "知性",
+      "正脸"
+    ],
+    "filename": "src_asian_female_chic.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "src_asian_male_clean",
+    "title": "陈屿森 · 阳光清爽男生",
+    "subtitle": "东亚男模 · 清朗自然五官",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "东亚",
+      "男生",
+      "阳光",
+      "正脸"
+    ],
+    "filename": "src_asian_male_clean.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "src_asian_male_mature",
+    "title": "陆沉舟 · 沉稳立体骨相",
+    "subtitle": "东亚男模 · 质感伦勃朗光",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "东亚",
+      "男士",
+      "成熟",
+      "立体"
+    ],
+    "filename": "src_asian_male_mature.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "src_western_female",
+    "title": "Clara · 欧美自然金发肖像",
+    "subtitle": "欧美女模 · 柔和影棚布光",
+    "role": "source",
+    "gender": "female",
+    "tags": [
+      "欧美",
+      "女生",
+      "金发",
+      "正脸"
+    ],
+    "filename": "src_western_female.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "src_western_male",
+    "title": "Liam · 欧美深邃男模肖像",
+    "subtitle": "欧美男模 · 经典自然人像",
+    "role": "source",
+    "gender": "male",
+    "tags": [
+      "欧美",
+      "男士",
+      "深邃",
+      "正脸"
+    ],
+    "filename": "src_western_male.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "tpl_female_business",
+    "title": "现代职场精英西装照",
+    "subtitle": "底图模板 · 现代落地窗办公空间",
+    "role": "target",
+    "gender": "female",
+    "tags": [
+      "职场",
+      "西装",
+      "女装",
+      "形象照"
+    ],
+    "filename": "tpl_female_business.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "tpl_female_cafe",
+    "title": "午后咖啡馆窗边写真",
+    "subtitle": "底图模板 · 暖调电影感日常",
+    "role": "target",
+    "gender": "female",
+    "tags": [
+      "日常",
+      "咖啡馆",
+      "暖光",
+      "女装"
+    ],
+    "filename": "tpl_female_cafe.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "tpl_female_street",
+    "title": "都市街头风衣时尚大片",
+    "subtitle": "底图模板 · 秋日街景胶片感",
+    "role": "target",
+    "gender": "female",
+    "tags": [
+      "街拍",
+      "风衣",
+      "穿搭",
+      "女装"
+    ],
+    "filename": "tpl_female_street.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "tpl_female_glasses",
+    "title": "书店文艺细框眼镜写真",
+    "subtitle": "底图模板 · 镜框防遮挡实测场景",
+    "role": "target",
+    "gender": "female",
+    "tags": [
+      "眼镜",
+      "文艺",
+      "书店",
+      "女装"
+    ],
+    "filename": "tpl_female_glasses.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "tpl_male_business",
+    "title": "商务男士高定西装形象照",
+    "subtitle": "底图模板 · 沉稳暗调影棚质感",
+    "role": "target",
+    "gender": "male",
+    "tags": [
+      "职场",
+      "西装",
+      "男装",
+      "形象照"
+    ],
+    "filename": "tpl_male_business.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  },
+  {
+    "id": "tpl_male_outdoor",
+    "title": "户外城市露台休闲夹克照",
+    "subtitle": "底图模板 · 傍晚黄金时刻自然光",
+    "role": "target",
+    "gender": "male",
+    "tags": [
+      "户外",
+      "休闲",
+      "男装",
+      "逆光"
+    ],
+    "filename": "tpl_male_outdoor.jpg",
+    "width": 752,
+    "height": 928,
+    "license_label": "AI 合成虚拟人像 · CC0 免版权/免肖像权"
+  }
+]
