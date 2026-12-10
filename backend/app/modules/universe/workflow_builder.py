@@ -6,6 +6,119 @@ from app.modules.face_swap.workflow_builder import _add_source_batch_nodes
 from app.modules.universe.themes import DEFAULT_NEGATIVE_PROMPT
 
 
+def build_flux_kontext_universe_workflow(
+    *,
+    unet_name: str = "flux1-dev-kontext_fp8_scaled.safetensors",
+    clip_l_name: str = "clip_l.safetensors",
+    t5_name: str = "t5xxl_fp8_e4m3fn_scaled.safetensors",
+    vae_name: str = "ae.safetensors",
+    positive_prompt: str,
+    source_comfy_image: str,
+    width: int = 960,
+    height: int = 720,
+    seed: int = 42,
+    steps: int = 14,
+    guidance: float = 2.6,
+) -> dict[str, Any]:
+    """
+    Native FLUX.1 Kontext Dev Parallel Universe Workflow:
+    Encodes the full source portrait latent directly into FLUX DiT ReferenceLatent attention,
+    preserving 100% of facial identity, bone structure, hairstyle, dreadlocks/blonde hair,
+    eyeglasses, skin tone, and age while re-shooting the character in a new cinema world.
+    """
+    if not source_comfy_image:
+        raise ValueError("source_comfy_image cannot be empty")
+
+    return {
+        "unet": {
+            "class_type": "UNETLoader",
+            "inputs": {"unet_name": unet_name, "weight_dtype": "default"},
+            "_meta": {"title": "加载 FLUX.1 Kontext 角色一致性引擎"},
+        },
+        "clip": {
+            "class_type": "DualCLIPLoader",
+            "inputs": {
+                "clip_name1": clip_l_name,
+                "clip_name2": t5_name,
+                "type": "flux",
+                "device": "default",
+            },
+            "_meta": {"title": "加载 T5-XXL 电影镜头语义编码器"},
+        },
+        "vae": {
+            "class_type": "VAELoader",
+            "inputs": {"vae_name": vae_name},
+            "_meta": {"title": "加载高清潜空间解码器"},
+        },
+        "src_load": {
+            "class_type": "LoadImage",
+            "inputs": {"image": source_comfy_image},
+            "_meta": {"title": "读取主角全貌与发型骨相特征"},
+        },
+        "src_scale": {
+            "class_type": "FluxKontextImageScale",
+            "inputs": {"image": ["src_load", 0]},
+            "_meta": {"title": "规范化主角参考图比例"},
+        },
+        "src_encode": {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": ["src_scale", 0], "vae": ["vae", 0]},
+            "_meta": {"title": "提取主角全维特征潜空间"},
+        },
+        "pos_text": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["clip", 0], "text": positive_prompt},
+            "_meta": {"title": "编译平行宇宙场景与锁人指令"},
+        },
+        "ref_cond": {
+            "class_type": "ReferenceLatent",
+            "inputs": {"conditioning": ["pos_text", 0], "latent": ["src_encode", 0]},
+            "_meta": {"title": "锁定主角骨相、发型与五官神韵"},
+        },
+        "guidance": {
+            "class_type": "FluxGuidance",
+            "inputs": {"conditioning": ["ref_cond", 0], "guidance": round(float(guidance), 2)},
+            "_meta": {"title": "注入电影光影引导系数"},
+        },
+        "neg_zero": {
+            "class_type": "ConditioningZeroOut",
+            "inputs": {"conditioning": ["pos_text", 0]},
+            "_meta": {"title": "初始化零负向条件"},
+        },
+        "latent": {
+            "class_type": "EmptySD3LatentImage",
+            "inputs": {"width": int(width), "height": int(height), "batch_size": 1},
+            "_meta": {"title": "创建电影银幕画幅"},
+        },
+        "sampler": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": ["unet", 0],
+                "positive": ["guidance", 0],
+                "negative": ["neg_zero", 0],
+                "latent_image": ["latent", 0],
+                "seed": int(seed),
+                "steps": int(steps),
+                "cfg": 1.0,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+            },
+            "_meta": {"title": "FLUX.1 Kontext 实拍平行宇宙大片"},
+        },
+        "decode": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["sampler", 0], "vae": ["vae", 0]},
+            "_meta": {"title": "显影冲印 35mm 高清原片"},
+        },
+        "save_out": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "cs_v3_universe_kx", "images": ["decode", 0]},
+            "_meta": {"title": "导出平行宇宙成片"},
+        },
+    }
+
+
 def build_universe_comfy_workflow(
     *,
     checkpoint_name: str,
@@ -24,13 +137,7 @@ def build_universe_comfy_workflow(
     use_v2_pro: bool = True,
     likeness_boost: float = 0.68,
 ) -> dict[str, Any]:
-    """
-    Dual-Stage High-Likeness Parallel Universe ComfyUI Workflow:
-    1. Stage 1 (InstantID + SDXL): Generates the protagonist's TRUE skull shape, hairline/hairstyle,
-       jawline, age, and skin tone natively inside the movie costume & scene lighting.
-    2. Stage 2 (StudioFaceFusionProSwap HyperSwap-256): Locks razor-sharp micro-facial likeness
-       (eyes, gaze, nose, mouth) onto the matching InstantID head with zero skull mismatch.
-    """
+    """Fallback SDXL + InstantID / V2.3 workflow when FLUX.1 Kontext UNet is not installed."""
     if not source_comfy_images:
         raise ValueError("source_comfy_images cannot be empty")
 
@@ -73,7 +180,7 @@ def build_universe_comfy_workflow(
         workflow["iid_face"] = {
             "class_type": "InstantIDFaceAnalysis",
             "inputs": {"provider": "CUDA"},
-            "_meta": {"title": "AntelopeV2 真人骨相与发型分析"},
+            "_meta": {"title": "AntelopeV2 真人骨相分析"},
         }
         workflow["iid_cn"] = {
             "class_type": "ControlNetLoader",
@@ -103,7 +210,7 @@ def build_universe_comfy_workflow(
                 "noise": 0.15,
                 "combine_embeds": "norm average",
             },
-            "_meta": {"title": "注入主角真实头骨、发型与神态"},
+            "_meta": {"title": "注入主角真实头骨与神态"},
         }
         model_ref = ["iid_apply", 0]
         pos_ref = ["iid_apply", 1]
@@ -124,7 +231,7 @@ def build_universe_comfy_workflow(
             "negative": neg_ref,
             "latent_image": ["latent", 0],
         },
-        "_meta": {"title": "原生渲染主角与平行宇宙场景"},
+        "_meta": {"title": "渲染平行宇宙场景"},
     }
     workflow["decode"] = {
         "class_type": "VAEDecode",

@@ -12,10 +12,15 @@ from app.core.egress_guard import assert_url_allowed_for_mode
 
 DEFAULT_NEGATIVE_PROMPT = (
     "cartoon, anime, 3d render, cgi, plastic skin, doll, illustration, watermark, text, logo, "
-    "signature, blurry face, sunglasses, visor covering eyes, mask covering face, "
-    "helmet visor down opaque, hands covering face, hair covering eyes, extreme side profile, "
-    "back of head, multiple people, crowd, two heads, deformed, cross-eyed, bad anatomy, "
-    "disfigured, overexposed, harsh contrast, deep fried, sunburn"
+    "signature, blurry face, sunglasses, mask covering face, hands covering face, multiple people, "
+    "deformed, cross-eyed, bad anatomy, disfigured, overexposed"
+)
+
+KONTEXT_IDENTITY_LOCK = (
+    "Strictly preserve the person's exact facial identity, facial bone structure, age, skin tone, "
+    "distinctive hairstyle, hair color, eyebrows, eyes, nose, mouth, and any eyeglasses or facial "
+    "hair from the reference image, while naturally adapting their outfit, body posture, and "
+    "cinematic lighting to the scene."
 )
 
 UNIVERSE_THEMES: list[dict[str, Any]] = [
@@ -28,16 +33,18 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-emerald-500/25 to-amber-500/20 border-emerald-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "cinematic 1990s Wong Kar-wai Hong Kong movie still, medium close-up shot of a solo "
-            "woman in a vintage black leather jacket leaning by a rain-streaked neon diner window "
-            "at night, looking toward camera, moody emerald green and warm amber neon reflections "
-            "on skin, 35mm Kodak Vision3 film grain, anamorphic bokeh, clear unobstructed face"
+            "Place the exact person from the reference image into a cinematic 1990s Wong Kar-wai "
+            "Hong Kong movie still: medium close-up shot leaning by a rain-streaked neon diner "
+            "glass window at night, wearing a vintage black leather jacket over a retro top, "
+            "looking toward the camera with moody emerald green and warm amber neon reflections "
+            f"on her face, 35mm Kodak Vision3 film grain, anamorphic bokeh. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "cinematic 1990s Wong Kar-wai Hong Kong movie still, medium close-up shot of a solo "
-            "man in a retro trench coat and white shirt leaning by a rain-streaked neon diner "
-            "window at night, looking toward camera, moody emerald green and warm amber neon "
-            "reflections on skin, 35mm Kodak Vision3 film grain, anamorphic bokeh, clear face"
+            "Place the exact person from the reference image into a cinematic 1990s Wong Kar-wai "
+            "Hong Kong movie still: medium close-up shot leaning by a rain-streaked neon diner "
+            "glass window at night, wearing a retro dark trench coat and open-collar white shirt, "
+            "looking toward the camera with moody emerald green and warm amber neon reflections "
+            f"on his face, 35mm Kodak Vision3 film grain, anamorphic bokeh. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -57,22 +64,24 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
     {
         "id": "imperial_throne",
         "title": "太和殿早朝登基",
-        "subtitle": "重工金线龙袍凤冠 · 紫禁城晨光反差大片",
+        "subtitle": "重工金线龙袍 · 紫禁城晨光反差大片",
         "category": "荒诞反差",
         "badge": "高反差爽感",
         "accent": "from-amber-500/25 to-rose-500/20 border-amber-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "epic historical cinema film still, medium shot of a solo regal empress sitting on an "
-            "ornate carved golden dragon throne inside the Forbidden City palace hall, wearing "
-            "intricate imperial crimson and gold embroidered phoenix robes, facing camera with "
-            "calm supreme authority, soft golden morning sunlight through palace hall, ARRI Alexa"
+            "Place the exact person from the reference image into an epic historical cinema still: "
+            "medium shot sitting with supreme authority on an ornate carved golden dragon throne "
+            "inside the Forbidden City palace hall, wearing intricate crimson and gold embroidered "
+            "imperial empress robes (bareheaded with her own natural hairstyle clearly visible), "
+            f"warm golden morning sunbeams through the grand palace hall. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "epic historical cinema film still, medium shot of a solo regal emperor sitting on an "
-            "ornate carved golden dragon throne inside the Forbidden City palace hall, wearing "
-            "intricate imperial golden yellow embroidered dragon robes, facing camera with calm "
-            "supreme authority, soft golden morning sunlight through palace hall, ARRI Alexa 65mm"
+            "Place the exact person from the reference image into an epic historical cinema still: "
+            "medium shot sitting with supreme authority on an ornate carved golden dragon throne "
+            "inside the Forbidden City palace hall, wearing intricate golden yellow embroidered "
+            "imperial dragon robes (bareheaded with his own natural hairstyle clearly visible), "
+            f"warm golden morning sunbeams through the grand palace hall. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -98,18 +107,18 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-sky-500/25 to-indigo-500/20 border-sky-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "IMAX space movie still, Interstellar aesthetic, medium close-up of a solo female "
-            "astronaut on the grey lunar surface wearing a detailed white NASA EVA spacesuit with"
-            " crystal-clear transparent open glass helmet visor, face completely visible and "
-            "illuminated by soft internal helmet LEDs, looking at camera, glowing blue Earth "
-            "rising in pitch-black starry sky behind, Hasselblad medium format"
+            "Place the exact person from the reference image into a cinematic IMAX space movie "
+            "still: medium close-up standing on the grey lunar surface wearing a detailed white "
+            "NASA EVA astronaut spacesuit with a crystal-clear completely transparent helmet visor "
+            "so her entire face and hairstyle inside the helmet are 100% clearly visible, glowing "
+            f"blue Earth rising in the pitch-black starry sky behind. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "IMAX space movie still, Interstellar aesthetic, medium close-up of a solo male "
-            "astronaut on the grey lunar surface wearing a detailed white NASA EVA spacesuit with"
-            " crystal-clear transparent open glass helmet visor, face completely visible and "
-            "illuminated by soft internal helmet LEDs, looking at camera, glowing blue Earth "
-            "rising in pitch-black starry sky behind, Hasselblad medium format"
+            "Place the exact person from the reference image into a cinematic IMAX space movie "
+            "still: medium close-up standing on the grey lunar surface wearing a detailed white "
+            "NASA EVA astronaut spacesuit with a crystal-clear completely transparent helmet visor "
+            "so his entire face and hairstyle inside the helmet are 100% clearly visible, glowing "
+            f"blue Earth rising in the pitch-black starry sky behind. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -135,16 +144,18 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-fuchsia-500/25 to-cyan-500/20 border-fuchsia-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "cinematic Blade Runner 2049 movie frame, medium close-up portrait of a solo female "
-            "cyberpunk netrunner standing on a rain-slicked futuristic rooftop, wearing a sleek "
-            "dark techwear high-collar jacket with subtle glowing cyan collar trim, looking at "
-            "camera, magenta and electric blue hologram bokeh city skyline behind, natural skin"
+            "Place the exact person from the reference image into a cinematic Blade Runner 2049 "
+            "movie frame: medium close-up standing on a rain-slicked futuristic rooftop at night, "
+            "wearing a sleek dark cyberpunk techwear high-collar jacket with glowing cyan LED trim "
+            "on the collar, magenta and electric blue hologram city skyline bokeh behind, facing "
+            f"camera. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "cinematic Blade Runner 2049 movie frame, medium close-up portrait of a solo male "
-            "cyberpunk netrunner standing on a rain-slicked futuristic rooftop, wearing a sleek "
-            "dark techwear high-collar jacket with subtle glowing cyan collar trim, looking at "
-            "camera, magenta and electric blue hologram bokeh city skyline behind, natural skin"
+            "Place the exact person from the reference image into a cinematic Blade Runner 2049 "
+            "movie frame: medium close-up standing on a rain-slicked futuristic rooftop at night, "
+            "wearing a sleek dark cyberpunk techwear high-collar jacket with glowing cyan LED trim "
+            "on the collar, magenta and electric blue hologram city skyline bokeh behind, facing "
+            f"camera. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -166,16 +177,18 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-teal-500/25 to-emerald-500/20 border-teal-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "Ang Lee wuxia cinema masterpiece still, medium shot of a solo swordswoman in flowing "
-            "ivory and slate-blue traditional silk martial arts robes standing in a misty green "
-            "bamboo forest in light rain, holding an ancient sword hilt, looking at camera with "
-            "serene fierce eyes, soft atmospheric fog, 35mm cinema lens, natural film lighting"
+            "Place the exact person from the reference image into an Ang Lee wuxia cinema still: "
+            "medium shot standing in a misty green bamboo forest in light rain, wearing flowing "
+            "ivory and slate-blue traditional silk martial arts robes and holding an ancient "
+            "sword hilt in hand, looking toward camera with resolute eyes, atmospheric mist, 35mm "
+            f"film photography. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "Ang Lee wuxia cinema masterpiece still, medium shot of a solo swordsman in flowing "
-            "charcoal and indigo traditional linen martial arts robes standing in a misty green "
-            "bamboo forest in light rain, holding an ancient sword hilt, looking at camera with "
-            "calm resolute eyes, soft atmospheric fog, 35mm cinema lens, natural film lighting"
+            "Place the exact person from the reference image into an Ang Lee wuxia cinema still: "
+            "medium shot standing in a misty green bamboo forest in light rain, wearing flowing "
+            "charcoal and dark indigo traditional martial arts robes and holding an ancient sword "
+            "hilt in hand, looking toward camera with resolute eyes, atmospheric mist, 35mm film "
+            f"photography. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -191,24 +204,24 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
     {
         "id": "western_outlaw",
         "title": "荒野大镖客 1899",
-        "subtitle": "麂皮风衣牛仔帽 · 落日边陲小镇赏金猎人",
+        "subtitle": "麂皮猎装红领巾 · 落日边陲小镇赏金猎人",
         "category": "电影剧照",
         "badge": "西部史诗",
         "accent": "from-orange-500/25 to-amber-600/20 border-orange-500/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "cinematic Red Dead Redemption Sergio Leone western film still, waist-up portrait of "
-            "a solo female frontier gunslinger wearing a weathered brown leather cowboy hat "
-            "tilted up so entire face is brightly lit, distressed suede duster coat and bandana "
-            "around neck, standing on a dusty wooden saloon porch at golden sunset, warm rim "
-            "lighting, 35mm anamorphic lens, clear face"
+            "Place the exact person from the reference image into a cinematic 1899 Wild West "
+            "movie frame: waist-up shot standing on a rustic wooden saloon porch at golden sunset, "
+            "wearing a weathered brown suede frontier duster coat, leather vest, and red bandana "
+            "tied loosely around her neck, warm golden rim light and frontier town bokeh behind. "
+            f"{KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "cinematic Red Dead Redemption Sergio Leone western film still, waist-up portrait of "
-            "a solo male frontier gunslinger wearing a weathered brown leather cowboy hat tilted "
-            "up so entire face is brightly lit, distressed suede duster coat and bandana around "
-            "neck, standing on a dusty wooden saloon porch at golden sunset, warm rim lighting, "
-            "35mm anamorphic lens, clear face"
+            "Place the exact person from the reference image into a cinematic 1899 Wild West "
+            "movie frame: waist-up shot standing on a rustic wooden saloon porch at golden sunset, "
+            "wearing a weathered brown suede frontier duster coat, leather vest, and red bandana "
+            "tied loosely around his neck, warm golden rim light and frontier town bokeh behind. "
+            f"{KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -224,24 +237,24 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
     {
         "id": "renaissance_oil",
         "title": "卢浮宫古典皇室肖像",
-        "subtitle": "18世纪丝绒金线礼服 · 伦勃朗暗调博物馆油画",
+        "subtitle": "18世纪丝绒金线礼服 · 伦勃朗暗调博物馆肖像",
         "category": "艺术典藏",
-        "badge": "跨次元油画",
+        "badge": "皇室公爵",
         "accent": "from-yellow-600/25 to-stone-500/20 border-yellow-500/40",
         "default_aspect": "portrait",
         "prompt_female": (
-            "18th century royal museum portrait photograph in Rembrandt chiaroscuro lighting "
-            "style, waist-up solo noblewoman wearing an opulent burgundy velvet gown embroidered "
-            "with gold filigree and pearls, poised aristocratic posture facing camera directly, "
-            "warm dramatic oil-painting lighting against a dark classical canvas backdrop, rich "
-            "fine art texture, clear symmetrical face"
+            "Place the exact person from the reference image into an 18th-century royal palace "
+            "portrait in dramatic Rembrandt chiaroscuro lighting: waist-up shot wearing an opulent "
+            "burgundy velvet royal gown embroidered with gold filigree and a pearl necklace "
+            "(keeping her own natural hairstyle), dark classical museum canvas backdrop, rich "
+            f"studio portrait lighting. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "18th century royal museum portrait photograph in Rembrandt chiaroscuro lighting "
-            "style, waist-up solo nobleman wearing an opulent navy and gold brocade royal "
-            "military coat with velvet collar, poised aristocratic posture facing camera "
-            "directly, warm dramatic oil-painting lighting against a dark classical canvas "
-            "backdrop, rich fine art texture, clear symmetrical face"
+            "Place the exact person from the reference image into an 18th-century royal palace "
+            "portrait in dramatic Rembrandt chiaroscuro lighting: waist-up shot wearing an opulent "
+            "navy blue velvet royal duke uniform jacket embroidered with gold filigree, gold "
+            "epaulettes, and a white silk cravat (keeping his own natural hairstyle), dark "
+            f"classical museum backdrop. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -263,18 +276,18 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-violet-500/25 to-indigo-500/20 border-violet-500/40",
         "default_aspect": "portrait",
         "prompt_female": (
-            "cinematic fantasy wizard school movie still, medium portrait of a solo young wizard "
-            "student woman wearing black and gold academic wizard robes, white collar shirt and "
-            "striped tie, holding a warmly glowing wooden magic wand, standing inside a grand "
-            "Gothic hall with hundreds of floating candles in background bokeh, warm magical "
-            "golden key light on clear face, 50mm f/1.8"
+            "Place the exact person from the reference image into a cinematic fantasy magic "
+            "academy movie still: medium waist-up portrait wearing black and gold wizard robes "
+            "over a white shirt and striped house tie, holding a glowing wooden magic wand in hand "
+            "inside a grand Gothic hall filled with hundreds of floating candles in warm bokeh. "
+            f"{KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "cinematic fantasy wizard school movie still, medium portrait of a solo young wizard "
-            "student man wearing black and gold academic wizard robes, white collar shirt and "
-            "striped tie, holding a warmly glowing wooden magic wand, standing inside a grand "
-            "Gothic hall with hundreds of floating candles in background bokeh, warm magical "
-            "golden key light on clear face, 50mm f/1.8"
+            "Place the exact person from the reference image into a cinematic fantasy magic "
+            "academy movie still: medium waist-up portrait wearing black and gold wizard robes "
+            "over a white shirt and striped house tie, holding a glowing wooden magic wand in hand "
+            "inside a grand Gothic hall filled with hundreds of floating candles in warm bokeh. "
+            f"{KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -296,18 +309,18 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "accent": "from-slate-500/30 to-amber-500/15 border-slate-400/40",
         "default_aspect": "cinema",
         "prompt_female": (
-            "Sherlock Holmes Guy Ritchie Victorian mystery cinema still, medium close-up of a "
-            "solo brilliant female detective in a tailored tweed Ulster overcoat and scarf on a "
-            "foggy cobblestone London street at night, holding a brass pocket watch, warm "
-            "gaslight illuminating her clear observant face, misty blue night bokeh, 35mm cinema "
-            "photography"
+            "Place the exact person from the reference image into a Victorian London Sherlock "
+            "Holmes mystery movie frame: medium close-up standing on a foggy cobblestone street at "
+            "night under warm golden gaslight lamps, wearing a tailored tweed Ulster detective "
+            "overcoat and dark scarf, holding an open brass pocket watch, blue night fog bokeh. "
+            f"{KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "Sherlock Holmes Guy Ritchie Victorian mystery cinema still, medium close-up of a "
-            "solo brilliant male detective in a tailored tweed Ulster overcoat and scarf on a "
-            "foggy cobblestone London street at night, holding a brass pocket watch, warm "
-            "gaslight illuminating his clear observant face, misty blue night bokeh, 35mm cinema "
-            "photography"
+            "Place the exact person from the reference image into a Victorian London Sherlock "
+            "Holmes mystery movie frame: medium close-up standing on a foggy cobblestone street at "
+            "night under warm golden gaslight lamps, wearing a tailored tweed Ulster detective "
+            "overcoat and dark scarf, holding an open brass pocket watch, blue night fog bokeh. "
+            f"{KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -325,20 +338,22 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
         "title": "镰仓夏夜花火大会",
         "subtitle": "传统和风浴衣 · 漫天绚烂烟火映面胶片感",
         "category": "艺术典藏",
-        "badge": "日系清透",
+        "badge": "夏日花火",
         "accent": "from-rose-500/25 to-indigo-500/20 border-rose-400/40",
         "default_aspect": "portrait",
         "prompt_female": (
-            "Hirokazu Kore-eda Japanese cinema portrait still, medium close-up of a solo woman "
-            "wearing an elegant navy floral cotton summer yukata at a seaside summer festival at "
-            "night, looking directly at camera with a warm nostalgic smile, colorful fireworks "
-            "blooming in soft night sky bokeh behind, soft festival glow, Fujifilm Pro 400H"
+            "Place the exact person from the reference image into a nostalgic summer festival "
+            "cinema portrait: medium close-up at a seaside evening festival wearing an elegant "
+            "navy floral cotton summer yukata, looking directly at camera as vibrant colorful "
+            "fireworks bloom in the night sky bokeh behind, warm lantern glow on her face, 35mm "
+            f"Fujifilm aesthetic. {KONTEXT_IDENTITY_LOCK}"
         ),
         "prompt_male": (
-            "Hirokazu Kore-eda Japanese cinema portrait still, medium close-up of a solo man "
-            "wearing a classic dark indigo cotton summer yukata at a seaside summer festival at "
-            "night, looking directly at camera with a gentle calm smile, colorful fireworks "
-            "blooming in soft night sky bokeh behind, soft festival lantern glow, Fujifilm Pro 400H"
+            "Place the exact person from the reference image into a nostalgic summer festival "
+            "cinema portrait: medium close-up at a seaside evening festival wearing a classic dark "
+            "indigo cotton summer yukata, looking directly at camera as vibrant colorful fireworks "
+            "bloom in the night sky bokeh behind, warm lantern glow on his face, 35mm Fujifilm "
+            f"aesthetic. {KONTEXT_IDENTITY_LOCK}"
         ),
         "subtitles": [
             {
@@ -356,33 +371,34 @@ UNIVERSE_THEMES: list[dict[str, Any]] = [
 _THEME_BY_ID = {t["id"]: t for t in UNIVERSE_THEMES}
 
 _CUSTOM_ZH_SCENE_TOKENS: tuple[tuple[str, str], ...] = (
-    ("宇航员", "astronaut in detailed white spacesuit with open transparent clear glass visor"),
-    ("太空", "inside a futuristic spacecraft cupola overlooking Earth"),
-    ("月球", "on the grey lunar surface with blue Earth in black sky"),
-    ("赛博", "cyberpunk neon rain street in techwear jacket"),
-    ("黑客", "futuristic hacker surrounded by holographic screens"),
-    ("皇帝", "emperor in ornate golden dragon robes inside ancient palace"),
-    ("女皇", "empress in crimson golden phoenix robes inside ancient palace"),
-    ("龙袍", "wearing intricate golden imperial dragon robes in palace hall"),
-    ("武侠", "wuxia martial artist in flowing silk robes in misty bamboo forest"),
-    ("剑客", "swordsman holding ancient sword in misty mountain rain"),
-    ("古风", "wearing elegant traditional Chinese hanfu in classical garden"),
-    ("汉服", "wearing intricate traditional silk hanfu among lantern lights"),
-    ("侦探", "Victorian detective in tweed coat on foggy gaslit street"),
-    ("厨师", "Michelin head chef in crisp white chef uniform inside bustling gourmet kitchen"),
-    ("医生", "doctor in white coat with stethoscope in modern bright hospital"),
-    ("飞行员", "fighter jet pilot in flight jacket standing on airfield tarmac at sunset"),
-    ("赛车", "Formula 1 racing driver in fireproof racing suit holding helmet under arm in pit lane"),
-    ("摇滚", "rock guitarist on concert stage bathed in dramatic spotlight and smoke"),
-    ("海盗", "Caribbean pirate captain in tricorn hat and leather coat on wooden ship deck"),
-    ("魔法", "wizard in dark academic robes holding glowing wand in candlelit hall"),
-    ("油画", "classical Rembrandt style royal portrait painting lighting in velvet attire"),
-    ("牛仔", "western cowboy in leather hat and duster coat at golden sunset"),
-    ("海边", "standing by turquoise ocean coast in golden hour breeze"),
-    ("雪山", "in expedition parka on snowy alpine peak at sunrise"),
-    ("婚礼", "in formal tailored wedding attire in sunlit floral courtyard"),
-    ("红毯", "in haute couture evening attire on glamorous film festival red carpet with camera flashes"),
-    ("咖啡", "in cozy knitwear inside warm sunlit vintage cafe"),
+    ("宇航员", "wearing a white NASA astronaut spacesuit with a clear transparent helmet visor"),
+    ("太空", "inside a spacecraft cupola window overlooking glowing blue Earth"),
+    ("月球", "standing on the grey lunar surface with Earth rising in the starry sky"),
+    ("赛博", "on a neon rain-slicked cyberpunk street wearing a futuristic techwear jacket"),
+    ("黑客", "surrounded by glowing holographic code screens in a high-tech control room"),
+    ("皇帝", "sitting on a golden dragon throne wearing golden embroidered imperial dragon robes"),
+    ("女皇", "sitting on a golden throne wearing crimson and gold embroidered imperial robes"),
+    ("龙袍", "wearing intricate golden embroidered imperial dragon robes in a grand palace"),
+    ("武侠", "in flowing martial arts robes standing in a misty green bamboo forest"),
+    ("剑客", "wearing martial arts robes holding an ancient sword in mountain mist"),
+    ("古风", "wearing elegant traditional silk hanfu in a lantern-lit classical courtyard"),
+    ("汉服", "wearing intricate traditional silk hanfu among glowing night lanterns"),
+    ("侦探", "wearing a tweed detective overcoat on a foggy gaslit Victorian street"),
+    ("厨师", "wearing a crisp white Michelin head chef uniform cooking in a busy gourmet kitchen"),
+    ("医生", "wearing a white medical coat with a stethoscope in a modern hospital"),
+    ("飞行员", "wearing a leather aviation jacket standing on an airfield tarmac at sunset"),
+    ("赛车", "wearing a Formula 1 red racing suit holding a racing helmet under arm in pit lane"),
+    ("摇滚", "wearing a rock leather jacket playing electric guitar on a spotlight concert stage"),
+    ("海盗", "wearing a leather pirate captain coat standing at a wooden ship wheel in ocean spray"),
+    ("魔法", "wearing black and gold wizard robes holding a glowing wand in a candlelit hall"),
+    ("油画", "in 18th-century velvet royal attire under dramatic Rembrandt portrait lighting"),
+    ("牛仔", "wearing a brown suede western cowboy duster coat and red bandana at sunset"),
+    ("海边", "standing by a turquoise ocean coast in golden hour breeze"),
+    ("雪山", "wearing an alpine expedition parka on a snowy mountain peak at sunrise"),
+    ("婚礼", "wearing formal tailored wedding attire in a sunlit floral courtyard"),
+    ("红毯", "wearing glamorous haute couture attire on a film festival red carpet with camera flashes"),
+    ("咖啡", "wearing cozy knitwear sitting by a sunlit wooden table in a vintage cafe"),
+    ("便利店", "standing inside a neon-lit late-night convenience store holding warm oden"),
 )
 
 
@@ -399,7 +415,7 @@ def pick_theme_subtitle(theme: dict[str, Any]) -> tuple[str, str]:
 
 
 def _local_expand_custom_prompt(idea: str, gender_style: str) -> tuple[str, str, str]:
-    subj = "a solo woman" if gender_style == "female" else "a solo man"
+    del gender_style
     fragments: list[str] = []
     for zh, en in _CUSTOM_ZH_SCENE_TOKENS:
         if zh in idea:
@@ -411,9 +427,9 @@ def _local_expand_custom_prompt(idea: str, gender_style: str) -> tuple[str, str,
 
     scene_desc = ", ".join(fragments) if fragments else "in a dramatic cinematic movie scene"
     prompt = (
-        f"RAW cinematic 35mm movie still, medium close-up portrait of {subj}, {scene_desc}, "
-        "facing camera with clear unobstructed face, dramatic film lighting, shallow depth of field, "
-        "natural skin texture, Kodak Vision3 film grain, ARRI Alexa photorealistic"
+        "Place the exact person from the reference image into a cinematic 35mm live-action movie "
+        f"still: medium close-up shot {scene_desc}, looking toward camera, dramatic film lighting, "
+        f"shallow depth of field, Kodak Vision3 film grain. {KONTEXT_IDENTITY_LOCK}"
     )
     sub_zh = idea.strip()[:42]
     return prompt, sub_zh, "In another universe, anything is possible."
@@ -429,37 +445,36 @@ async def resolve_universe_prompt_and_subtitle(
     custom_subtitle_en: str,
     network_mode: str,
 ) -> tuple[str, str, str, str]:
-    """Return (sdxl_prompt, theme_title, final_sub_zh, final_sub_en)."""
+    """Return (generation_prompt, theme_title, final_sub_zh, final_sub_en)."""
     clean_custom = custom_prompt.strip()
     if not clean_custom:
         theme = get_theme_or_default(theme_id)
         p_key = "prompt_female" if gender_style == "female" else "prompt_male"
-        sdxl_prompt = str(theme[p_key])
+        gen_prompt = str(theme[p_key])
         if not enable_subtitle:
-            return sdxl_prompt, str(theme["title"]), "", ""
+            return gen_prompt, str(theme["title"]), "", ""
         if custom_subtitle_zh.strip():
             return (
-                sdxl_prompt,
+                gen_prompt,
                 str(theme["title"]),
                 custom_subtitle_zh.strip(),
                 custom_subtitle_en.strip(),
             )
         zh, en = pick_theme_subtitle(theme)
-        return sdxl_prompt, str(theme["title"]), zh, en
+        return gen_prompt, str(theme["title"]), zh, en
 
-    # Custom brain-hole mode: optionally enhance with DeepSeek when online & configured
     cfg = get_settings()
     if network_mode == "online" and cfg.deepseek_api_key:
         try:
             assert_url_allowed_for_mode("https://api.deepseek.com/chat/completions", network_mode)
-            gender_word = "solo woman" if gender_style == "female" else "solo man"
             sys_msg = (
-                "You are a film cinematographer writing SDXL photorealistic movie-still prompts. "
+                "You write FLUX.1 Kontext image re-contextualization prompts. "
                 "Given a user's scene idea, output strict JSON with keys: "
-                '"prompt" (English, 45-75 words, medium close-up of a '
-                f"{gender_word}, face clearly visible and unobstructed looking toward camera, "
-                "rich costume, lighting, 35mm cinema aesthetic), "
-                '"subtitle_zh" (a witty or cinematic 1-sentence Chinese movie line under 26 chars), '
+                '"prompt" (English, 45-70 words starting with '
+                '"Place the exact person from the reference image into a cinematic 35mm movie still: " '
+                "describing medium close-up costume, action, setting, and lighting, keeping their "
+                "head/hair uncovered unless requested), "
+                '"subtitle_zh" (witty 1-sentence Chinese movie line under 26 chars), '
                 '"subtitle_en" (matching concise English subtitle under 14 words).'
             )
             async with httpx.AsyncClient(timeout=7.5) as client:
@@ -482,14 +497,18 @@ async def resolve_universe_prompt_and_subtitle(
                 parsed = json.loads(raw_content)
                 llm_prompt = str(parsed.get("prompt") or "").strip()
                 if llm_prompt:
+                    full_prompt = f"{llm_prompt.rstrip('. ')}. {KONTEXT_IDENTITY_LOCK}"
                     zh = (
                         custom_subtitle_zh.strip()
                         or str(parsed.get("subtitle_zh") or clean_custom[:36]).strip()
                     )
-                    en = custom_subtitle_en.strip() or str(parsed.get("subtitle_en") or "").strip()
+                    en = (
+                        custom_subtitle_en.strip()
+                        or str(parsed.get("subtitle_en") or "").strip()
+                    )
                     if not enable_subtitle:
                         zh, en = "", ""
-                    return llm_prompt, f"自由脑洞 · {clean_custom[:12]}", zh, en
+                    return full_prompt, f"自由脑洞 · {clean_custom[:12]}", zh, en
         except Exception:  # noqa: BLE001
             pass
 

@@ -721,7 +721,7 @@ export default function UniversePage() {
                   />
                 </div>
                 <span className="text-[11px] text-slate-400">
-                  3060 正在实时拍摄全新场景并执行 V2.3 金字塔无痕锁脸（约 14~18 秒）
+                  3060 正在运行 FLUX.1 Kontext 全人物特征一致性实拍（锁定真实发型与骨相，约 55~75 秒）
                 </span>
               </div>
             )}

@@ -19,7 +19,10 @@ from app.modules.face_swap.workflow_builder import (
     build_reactor_faceswap_workflow,
 )
 from app.modules.registry import register_all_module_handlers
-from app.modules.universe.workflow_builder import build_universe_comfy_workflow
+from app.modules.universe.workflow_builder import (
+    build_flux_kontext_universe_workflow,
+    build_universe_comfy_workflow,
+)
 from app.platform.gallery import translate_portrait_query, validate_allowed_gallery_url
 
 
@@ -85,6 +88,18 @@ def test_facefusion_v2_workflow_builder() -> None:
 
 
 def test_universe_chained_workflow_builder() -> None:
+    kx_wf = build_flux_kontext_universe_workflow(
+        positive_prompt="Place the exact person from the reference image into a movie still",
+        source_comfy_image="celeb_elon.png",
+        width=960,
+        height=720,
+        seed=2026,
+        steps=13,
+    )
+    assert kx_wf["unet"]["class_type"] == "UNETLoader"
+    assert kx_wf["ref_cond"]["class_type"] == "ReferenceLatent"
+    assert kx_wf["save_out"]["inputs"]["images"] == ["decode", 0]
+
     wf = build_universe_comfy_workflow(
         checkpoint_name="Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
         positive_prompt="cinematic 1990s Hong Kong neon portrait",

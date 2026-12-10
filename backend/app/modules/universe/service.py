@@ -16,7 +16,10 @@ from app.modules.face_swap.drivers import SourceImageItem, _prepare_uniform_ref_
 from app.modules.universe.cinema_fx import apply_cinema_finishing
 from app.modules.universe.schemas import UniverseJobCreate
 from app.modules.universe.themes import resolve_universe_prompt_and_subtitle
-from app.modules.universe.workflow_builder import build_universe_comfy_workflow
+from app.modules.universe.workflow_builder import (
+    build_flux_kontext_universe_workflow,
+    build_universe_comfy_workflow,
+)
 from app.platform.identities import get_identity_reference_ids
 from app.platform.media import build_media_url, create_image_asset_from_bytes
 from app.platform.providers import ComfyUIClient
@@ -34,8 +37,13 @@ TASK_TYPE_PORTRAIT = "portrait_generate"
 
 
 async def _probe_universe_models(comfy_url: str, network_mode: str) -> dict[str, Any]:
-    """Probe SDXL checkpoint + optional InstantID bone-structure models on ComfyUI."""
+    """Probe FLUX.1 Kontext Dev (preferred) or SDXL + InstantID fallback on ComfyUI."""
     info: dict[str, Any] = {
+        "use_flux_kontext": False,
+        "kontext_unet": "flux1-dev-kontext_fp8_scaled.safetensors",
+        "clip_l": "clip_l.safetensors",
+        "t5_xxl": "t5xxl_fp8_e4m3fn_scaled.safetensors",
+        "flux_vae": "ae.safetensors",
         "ckpt_name": "Juggernaut-XL_v9_RunDiffusionPhoto_v2.safetensors",
         "use_instantid": False,
         "instantid_file": "ip-adapter.bin",
@@ -44,14 +52,71 @@ async def _probe_universe_models(comfy_url: str, network_mode: str) -> dict[str,
     try:
         ComfyUIClient(comfy_url, network_mode)
         base = comfy_url.rstrip("/")
-        async with httpx.AsyncClient(timeout=4.0) as http:
-            ckpt_r, iid_r, cn_r, adv_r = await asyncio.gather(
+        async with httpx.AsyncClient(timeout=4.5) as http:
+            unet_r, dclip_r, vae_r, ref_r, ckpt_r = await asyncio.gather(
+                http.get(f"{base}/object_info/UNETLoader"),
+                http.get(f"{base}/object_info/DualCLIPLoader"),
+                http.get(f"{base}/object_info/VAELoader"),
+                http.get(f"{base}/object_info/ReferenceLatent"),
                 http.get(f"{base}/object_info/CheckpointLoaderSimple"),
-                http.get(f"{base}/object_info/InstantIDModelLoader"),
-                http.get(f"{base}/object_info/ControlNetLoader"),
-                http.get(f"{base}/object_info/ApplyInstantIDAdvanced"),
                 return_exceptions=True,
             )
+
+            # 1. Check for FLUX.1 Kontext Dev native full-identity engine
+            if (
+                isinstance(unet_r, httpx.Response)
+                and unet_r.status_code == 200
+                and isinstance(dclip_r, httpx.Response)
+                and dclip_r.status_code == 200
+                and isinstance(vae_r, httpx.Response)
+                and vae_r.status_code == 200
+                and isinstance(ref_r, httpx.Response)
+                and ref_r.status_code == 200
+                and "ReferenceLatent" in ref_r.json()
+            ):
+                unets = (
+                    unet_r.json()
+                    .get("UNETLoader", {})
+                    .get("input", {})
+                    .get("required", {})
+                    .get("unet_name", [[]])[0]
+                )
+                clips = (
+                    dclip_r.json()
+                    .get("DualCLIPLoader", {})
+                    .get("input", {})
+                    .get("required", {})
+                    .get("clip_name1", [[]])[0]
+                )
+                vaes = (
+                    vae_r.json()
+                    .get("VAELoader", {})
+                    .get("input", {})
+                    .get("required", {})
+                    .get("vae_name", [[]])[0]
+                )
+                kx_unet = next(
+                    (str(u) for u in (unets or []) if "kontext" in str(u).lower()),
+                    None,
+                )
+                clip_l = next(
+                    (str(c) for c in (clips or []) if "clip_l" in str(c).lower()),
+                    None,
+                )
+                t5 = next(
+                    (str(c) for c in (clips or []) if "t5" in str(c).lower()),
+                    None,
+                )
+                ae = next(
+                    (str(v) for v in (vaes or []) if "ae" in str(v).lower()),
+                    None,
+                )
+                if kx_unet and clip_l and t5 and ae:
+                    info["use_flux_kontext"] = True
+                    info["kontext_unet"] = kx_unet
+                    info["clip_l"] = clip_l
+                    info["t5_xxl"] = t5
+                    info["flux_vae"] = ae
 
             if isinstance(ckpt_r, httpx.Response) and ckpt_r.status_code == 200:
                 ckpts = (
@@ -69,72 +134,47 @@ async def _probe_universe_models(comfy_url: str, network_mode: str) -> dict[str,
                             picked_ckpt = match
                             break
                     info["ckpt_name"] = picked_ckpt
-
-            if (
-                isinstance(iid_r, httpx.Response)
-                and iid_r.status_code == 200
-                and isinstance(cn_r, httpx.Response)
-                and cn_r.status_code == 200
-                and isinstance(adv_r, httpx.Response)
-                and adv_r.status_code == 200
-                and "ApplyInstantIDAdvanced" in adv_r.json()
-            ):
-                iid_files = (
-                    iid_r.json()
-                    .get("InstantIDModelLoader", {})
-                    .get("input", {})
-                    .get("required", {})
-                    .get("instantid_file", [[]])[0]
-                )
-                cn_files = (
-                    cn_r.json()
-                    .get("ControlNetLoader", {})
-                    .get("input", {})
-                    .get("required", {})
-                    .get("control_net_name", [[]])[0]
-                )
-                iid_cn = next(
-                    (str(c) for c in (cn_files or []) if "instantid" in str(c).lower()),
-                    None,
-                )
-                if isinstance(iid_files, list) and iid_files and iid_cn:
-                    info["use_instantid"] = True
-                    info["instantid_file"] = str(iid_files[0])
-                    info["instantid_controlnet"] = iid_cn
     except Exception:  # noqa: BLE001
         pass
     return info
 
 
-def _build_medium_shot_kps_canvas_sync(
-    ref_face_640_png: bytes, width: int, height: int, seed: int
-) -> bytes:
+def _prepare_kontext_portrait_png_sync(item: SourceImageItem) -> bytes:
     """
-    Place the 640x640 uniform portrait crop onto a (width x height) composition canvas at
-    golden-ratio medium-shot head scale (~46% of min-side) with subtle rule-of-thirds & tilt
-    variation per seed so InstantID generates the true skull/hairline while varying poses!
+    Prepare a crisp 4:5 head-and-shoulders reference portrait (768x960) so FLUX.1 Kontext
+    captures 100% of the protagonist's hairstyle (dreadlocks, blonde sweep, bangs), glasses,
+    jawline, age, and facial structure without background clutter.
     """
-    rng = random.Random(seed)
-    canvas = Image.new("RGB", (width, height), color=(38, 38, 42))
-    with Image.open(io.BytesIO(ref_face_640_png)) as im:
+    with Image.open(io.BytesIO(item.raw_bytes)) as im:
         rgb = im.convert("RGB")
 
-    tilt_deg = rng.uniform(-4.5, 4.5)
-    if abs(tilt_deg) > 0.4:
-        rgb = rgb.rotate(tilt_deg, resample=Image.Resampling.BICUBIC, expand=False)
+    w, h = rgb.size
+    if item.bbox:
+        fx = item.bbox["x"] * w
+        fy = item.bbox["y"] * h
+        fw = item.bbox["w"] * w
+        fh = item.bbox["h"] * h
+        cx = fx + fw * 0.5
+        cy = fy + fh * 0.52
 
-    scale_factor = rng.uniform(0.45, 0.50) if width >= height else rng.uniform(0.47, 0.52)
-    head_side = int(round(min(width, height) * scale_factor))
-    resized = rgb.resize((head_side, head_side), Image.Resampling.LANCZOS)
+        crop_w = min(float(w), max(fw * 2.8, 320.0))
+        crop_h = min(float(h), crop_w * 1.25)
+        crop_w = min(float(w), crop_h * 0.85) if crop_h == float(h) else crop_w
 
-    x_jitter = int(round(width * rng.uniform(-0.045, 0.045)))
-    y_ratio = rng.uniform(0.075, 0.115) if width >= height else rng.uniform(0.085, 0.125)
-    px = max(0, min(width - head_side, (width - head_side) // 2 + x_jitter))
-    py = max(0, min(height - head_side, int(round(height * y_ratio))))
+        x1 = max(0, min(w - int(crop_w), int(round(cx - crop_w * 0.5))))
+        y1 = max(0, min(h - int(crop_h), int(round(cy - crop_h * 0.46))))
+        rgb = rgb.crop((x1, y1, x1 + int(crop_w), y1 + int(crop_h)))
 
-    canvas.paste(resized, (px, py))
+    long_edge = max(rgb.width, rgb.height)
+    if long_edge > 960:
+        sc = 960.0 / float(long_edge)
+        rgb = rgb.resize(
+            (max(1, int(rgb.width * sc)), max(1, int(rgb.height * sc))),
+            Image.Resampling.LANCZOS,
+        )
+
     buf = io.BytesIO()
-    canvas.save(buf, format="PNG")
+    rgb.save(buf, format="PNG")
     return buf.getvalue()
 
 
@@ -166,7 +206,7 @@ async def _load_source_items(
     db: AsyncSession, req: UniverseJobCreate
 ) -> tuple[list[str], list[SourceImageItem]]:
     asset_ids: list[str] = []
-    face_idx = 0
+    face_idx: int | None = None
 
     if req.identity_id:
         ident = await db.get(Identity, req.identity_id)
@@ -196,7 +236,7 @@ async def _load_source_items(
         f_rows = f_res.scalars().all()
         picked_bbox: dict[str, float] | None = None
         if f_rows:
-            if i == 0 and 0 <= face_idx < len(f_rows):
+            if i == 0 and face_idx is not None and 0 <= face_idx < len(f_rows):
                 picked_bbox = f_rows[face_idx].bbox_json
             else:
                 best = max(f_rows, key=lambda r: r.bbox_json["w"] * r.bbox_json["h"])
@@ -244,12 +284,11 @@ async def _handle_universe_task(ctx: TaskExecutionContext) -> TaskExecutionResul
     req = UniverseJobCreate.model_validate(ctx.task.input_json)
     rt = await get_runtime_settings(ctx.db)
     seed = int(req.seed or random.randint(10_000_000, 999_999_999))
-    width, height = (1152, 896) if req.aspect_ratio == "cinema" else (896, 1152)
 
-    await ctx.update_progress(8, "正在提取主角骨相特征与构思平行宇宙镜头")
+    await ctx.update_progress(8, "正在读取主角全貌、发型与骨相特征")
     asset_ids, source_items = await _load_source_items(ctx.db, req)
 
-    sdxl_prompt, theme_title, sub_zh, sub_en = await resolve_universe_prompt_and_subtitle(
+    gen_prompt, theme_title, sub_zh, sub_en = await resolve_universe_prompt_and_subtitle(
         theme_id=req.theme_id,
         custom_prompt=req.custom_prompt,
         gender_style=req.gender_style,
@@ -263,6 +302,7 @@ async def _handle_universe_task(ctx: TaskExecutionContext) -> TaskExecutionResul
     raw_scene_bytes: bytes
 
     if req.provider == "local_mock":
+        width, height = (960, 720) if req.aspect_ratio == "cinema" else (720, 960)
         await ctx.update_progress(45, "本地 Mock 引擎正在渲染平行宇宙预览")
         raw_scene_bytes = await asyncio.to_thread(
             _render_mock_universe_scene, source_items[0].raw_bytes, width, height, seed
@@ -271,60 +311,68 @@ async def _handle_universe_task(ctx: TaskExecutionContext) -> TaskExecutionResul
     else:
         client = ComfyUIClient(rt.lan_comfyui_url, rt.network_mode)
         probe = await client.probe_capabilities(timeout=4.0)
-        if not (probe.get("v2_pro_ready") or probe.get("reactor_ready")):
-            raise RuntimeError("3060 ComfyUI 未检测到 V2.3 锁脸节点")
-
         uni_models = await _probe_universe_models(rt.lan_comfyui_url, rt.network_mode)
-        await ctx.update_progress(18, "正在同步主角骨相与发型特征至 3060")
 
         uploaded_names: list[str] = []
-        kps_up_name: str | None = None
         try:
-            first_ref_png = b""
-            for idx, item in enumerate(source_items):
-                ref_png = await asyncio.to_thread(_prepare_uniform_ref_png_sync, item)
-                if idx == 0:
-                    first_ref_png = ref_png
+            if uni_models["use_flux_kontext"]:
+                width, height = (960, 720) if req.aspect_ratio == "cinema" else (720, 960)
+                await ctx.update_progress(16, "正在同步主角高清肖像潜空间至 FLUX.1 Kontext")
+                kx_ref_png = await asyncio.to_thread(
+                    _prepare_kontext_portrait_png_sync, source_items[0]
+                )
                 up_name = await client.upload_image(
-                    f"uni_ref_{idx}.png", ref_png, "image/png"
+                    "uni_kontext_ref.png", kx_ref_png, "image/png"
                 )
                 uploaded_names.append(up_name)
 
-            if uni_models["use_instantid"] and first_ref_png:
-                kps_png = await asyncio.to_thread(
-                    _build_medium_shot_kps_canvas_sync, first_ref_png, width, height, seed
+                workflow = build_flux_kontext_universe_workflow(
+                    unet_name=uni_models["kontext_unet"],
+                    clip_l_name=uni_models["clip_l"],
+                    t5_name=uni_models["t5_xxl"],
+                    vae_name=uni_models["flux_vae"],
+                    positive_prompt=gen_prompt,
+                    source_comfy_image=up_name,
+                    width=width,
+                    height=height,
+                    seed=seed,
+                    steps=13,
+                    guidance=2.6,
                 )
-                kps_up_name = await client.upload_image(
-                    "uni_kps_guide.png", kps_png, "image/png"
+                await ctx.update_progress(
+                    25, f"FLUX.1 Kontext 正在实拍「{theme_title}」（全发型与骨相锁定）..."
                 )
-                uploaded_names.append(kps_up_name)
-
-            workflow = build_universe_comfy_workflow(
-                checkpoint_name=uni_models["ckpt_name"],
-                positive_prompt=sdxl_prompt,
-                width=width,
-                height=height,
-                seed=seed,
-                steps=22,
-                cfg=3.7 if uni_models["use_instantid"] else 5.2,
-                source_comfy_images=uploaded_names[: len(source_items)],
-                kps_guide_comfy_image=kps_up_name,
-                use_instantid=bool(uni_models["use_instantid"]),
-                instantid_file=uni_models["instantid_file"],
-                instantid_controlnet=uni_models["instantid_controlnet"],
-                use_v2_pro=bool(probe.get("v2_pro_ready")),
-                likeness_boost=req.likeness_boost,
-            )
-            await ctx.update_progress(28, f"正在穿越「{theme_title}」平行宇宙（骨相+五官双锁）...")
-            raw_scene_bytes, _ = await client.execute_workflow_for_image(
-                workflow, progress_cb=ctx.update_progress, timeout_sec=180.0
-            )
+                raw_scene_bytes, _ = await client.execute_workflow_for_image(
+                    workflow, progress_cb=ctx.update_progress, timeout_sec=240.0
+                )
+            else:
+                width, height = (1152, 896) if req.aspect_ratio == "cinema" else (896, 1152)
+                for idx, item in enumerate(source_items):
+                    ref_png = await asyncio.to_thread(_prepare_uniform_ref_png_sync, item)
+                    up_name = await client.upload_image(
+                        f"uni_ref_{idx}.png", ref_png, "image/png"
+                    )
+                    uploaded_names.append(up_name)
+                workflow = build_universe_comfy_workflow(
+                    checkpoint_name=uni_models["ckpt_name"],
+                    positive_prompt=gen_prompt,
+                    width=width,
+                    height=height,
+                    seed=seed,
+                    source_comfy_images=uploaded_names,
+                    use_v2_pro=bool(probe.get("v2_pro_ready")),
+                    likeness_boost=req.likeness_boost,
+                )
+                await ctx.update_progress(25, f"正在穿越「{theme_title}」平行宇宙...")
+                raw_scene_bytes, _ = await client.execute_workflow_for_image(
+                    workflow, progress_cb=ctx.update_progress, timeout_sec=210.0
+                )
             used_provider = "lan_comfyui"
         finally:
             if uploaded_names:
                 await client.cleanup_remote_files(uploaded_names)
 
-    await ctx.update_progress(92, "正在压制 35mm 电影画幅与双语台词")
+    await ctx.update_progress(94, "正在压制 35mm 电影画幅与双语台词")
     final_png = await asyncio.to_thread(
         apply_cinema_finishing,
         raw_scene_bytes,
